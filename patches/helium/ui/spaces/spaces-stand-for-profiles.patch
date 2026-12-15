@@ -1,0 +1,130 @@
+--- a/chrome/browser/ui/views/profiles/profile_menu_view.cc
++++ b/chrome/browser/ui/views/profiles/profile_menu_view.cc
+@@ -62,6 +62,7 @@
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/browser/ui/views/color_provider_browser_helper.h"
+ #include "chrome/browser/ui/views/controls/hover_button.h"
++#include "chrome/browser/ui/views/frame/browser_spaces.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/webui/signin/signin_ui_error.h"
+ #include "chrome/browser/user_education/user_education_service.h"
+@@ -431,6 +432,13 @@ void ProfileMenuView::OnOtherProfileSele
+     return;
+   }
+ 
++  // A profile of a tabbed window opens as a space in that window.
++  if (browser().GetType() == BrowserWindowInterface::TYPE_NORMAL) {
++    GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
++    spaces::ShowSpaceWithProfile(&browser(), profile_path);
++    return;
++  }
++
+   if (!web_app::AppBrowserController::IsWebApp(&browser())) {
+     GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+     // Switch to the selected profile and launch a HaTS survey for the
+--- a/chrome/browser/ui/views/toolbar/toolbar_view.cc
++++ b/chrome/browser/ui/views/toolbar/toolbar_view.cc
+@@ -854,7 +854,7 @@ void ToolbarView::Init() {
+   if (browser_->GetProfile()->IsRegularProfile() &&
+       !base::CommandLine::ForCurrentProcess()->HasSwitch(
+           "show-avatar-button")) {
+-    avatar_->SetVisible(show_avatar_button_.GetValue());
++    OnShowAvatarButtonChanged();
+   }
+ 
+   if (extensions_container_) {
+@@ -2546,7 +2546,11 @@ void ToolbarView::OnShowReloadButtonChan
+ }
+ 
+ void ToolbarView::OnShowAvatarButtonChanged() {
+-  avatar_->SetVisible(show_avatar_button_.GetValue());
++  // In a tabbed window, the spaces at the bottom of the tab strip stand for
++  // the profiles, and switch between them.
++  avatar_->SetVisible(
++      show_avatar_button_.GetValue() &&
++      browser_->GetType() != BrowserWindowInterface::TYPE_NORMAL);
+ }
+ 
+ void ToolbarView::OnShowExtensionsButtonChanged() {
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -58,6 +58,7 @@ source_set("impl") {
+ 
+   deps = [
+     "//chrome/app:generated_resources_grit",
++    "//chrome/app/vector_icons",
+     "//chrome/browser:primitives",
+     "//chrome/browser/glic",
+     "//chrome/browser/glic/browser_ui:glow",
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+@@ -35,6 +35,14 @@ VerticalTabStripBottomContainer::Vertica
+           record_new_tab_button_pressed);
+ 
+   new_tab_button_ = AddChildView(std::move(new_tab_button));
++  // The spacer takes the free height, so the spaces sit at the bottom of the
++  // tab strip.
++  spacer_ = AddChildView(std::make_unique<views::View>());
++  spacer_->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::LayoutOrientation::kVertical,
++                               views::MinimumFlexSizeRule::kScaleToZero,
++                               views::MaximumFlexSizeRule::kUnbounded));
+   space_switcher_ = AddChildView(std::make_unique<SpaceSwitcher>(browser_));
+ 
+   OnCollapseStateChanged(state_controller->GetCollapseState());
+@@ -50,7 +58,7 @@ VerticalTabStripBottomContainer::~Vertic
+ bool VerticalTabStripBottomContainer::IsPositionInWindowCaption(
+     const gfx::Point& point) {
+   for (views::View* child : children()) {
+-    if (!child->GetVisible()) {
++    if (!child->GetVisible() || child == spacer_) {
+       continue;
+     }
+     gfx::Point point_in_child = point;
+@@ -82,28 +90,16 @@ void VerticalTabStripBottomContainer::On
+ }
+ 
+ void VerticalTabStripBottomContainer::UpdateButtonStyles(bool collapsed) {
+-  auto orientation = collapsed ? views::LayoutOrientation::kVertical
+-                               : views::LayoutOrientation::kHorizontal;
+-
+-  // Setting button's layout based on collapsed state
+-  SetOrientation(orientation);
+-  SetCrossAxisAlignment(collapsed ? views::LayoutAlignment::kStretch
+-                                  : views::LayoutAlignment::kStart);
+-  // The spaces line up with the new tab button: beside it, or under it when
+-  // the tab strip is collapsed.
++  // The new tab button is on top and the spaces are at the bottom. The spaces
++  // are in a row, or in a column when the tab strip is collapsed.
++  SetOrientation(views::LayoutOrientation::kVertical);
++  SetCrossAxisAlignment(views::LayoutAlignment::kStretch);
+   space_switcher_->SetOrientation(
+       collapsed ? views::BoxLayout::Orientation::kVertical
+                 : views::BoxLayout::Orientation::kHorizontal);
+-
+-  new_tab_button_->SetProperty(
+-      views::kFlexBehaviorKey,
+-      views::FlexSpecification(
+-          orientation,
+-          collapsed ? views::MinimumFlexSizeRule::kPreferred
+-                    : views::MinimumFlexSizeRule::kScaleToMinimum,
+-          collapsed ? views::MaximumFlexSizeRule::kPreferred
+-                    : views::MaximumFlexSizeRule::kUnbounded,
+-          false, views::MinimumFlexSizeRule::kPreferred));
++  space_switcher_->SetMainAxisAlignment(
++      collapsed ? views::BoxLayout::MainAxisAlignment::kStart
++                : views::BoxLayout::MainAxisAlignment::kCenter);
+ }
+ 
+ BEGIN_METADATA(VerticalTabStripBottomContainer)
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
+@@ -47,6 +47,7 @@ class VerticalTabStripBottomContainer :
+ 
+   raw_ptr<BrowserWindowInterface> browser_ = nullptr;
+   raw_ptr<VerticalNewTabButton> new_tab_button_ = nullptr;
++  raw_ptr<views::View> spacer_ = nullptr;
+   raw_ptr<SpaceSwitcher> space_switcher_ = nullptr;
+   base::CallbackListSubscription collapsed_state_change_subscription_;
+   base::CallbackListSubscription new_tab_button_pressed_subscription_;

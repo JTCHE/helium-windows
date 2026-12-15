@@ -1,0 +1,22 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -12369,6 +12369,9 @@
+         <message name="IDS_CHANGE_SPACE_COLOR" desc="The label of a context menu item for picking the color of a space, a set of tabs that shares the window with other spaces.">
+           Change color...
+         </message>
++        <message name="IDS_CLOSE_SPACE" desc="The label of a context menu item that closes a space and its tabs, a space being a set of tabs that shares the window with other spaces.">
++          Close space
++        </message>
+       </if>
+       <if expr="use_titlecase">
+         <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="In Title Case: Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
+@@ -12398,6 +12401,9 @@
+         <message name="IDS_CHANGE_SPACE_COLOR" desc="In Title Case: The label of a context menu item for picking the color of a space, a set of tabs that shares the window with other spaces.">
+           Change Color...
+         </message>
++        <message name="IDS_CLOSE_SPACE" desc="In Title Case: The label of a context menu item that closes a space and its tabs, a space being a set of tabs that shares the window with other spaces.">
++          Close Space
++        </message>
+       </if>
+ 
+         <message name="IDS_SAVED_TAB_GROUPS_V2_INTRO_IPH_APP_MENU_SYNCED_BODY" desc="The text of an IPH that shows up when the browser is started with tab groups defaulted to saved, sync is on, and there is no bookmarks bar.">

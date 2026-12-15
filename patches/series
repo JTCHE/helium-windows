@@ -14,3 +14,5 @@ helium/ui/spaces/space-names.patch
 helium/ui/spaces/space-themes.patch
 helium/ui/spaces/space-layout.patch
 helium/ui/spaces/shared-pinned-tabs.patch
+helium/ui/spaces/close-space.patch
+helium/ui/spaces/spaces-stand-for-profiles.patch
