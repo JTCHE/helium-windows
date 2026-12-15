@@ -128,7 +128,7 @@
      "//chrome/browser/ui:browser_window_deleter",
      "//chrome/browser/ui/fullscreen",
      "//chrome/browser/ui/views/frame:browser_view_header",
-@@ -1377,6 +1378,20 @@ source_set("browser_window_factory") {
+@@ -1377,6 +1378,22 @@ source_set("browser_window_factory") {
    }
  }
  
@@ -138,7 +138,9 @@
 +  deps = [
 +    ":browser_view_header",
 +    ":browser_widget",
++    "//chrome/browser:browser_process",
 +    "//chrome/browser/profiles:profile",
++    "//chrome/browser/profiles:profile_manager",
 +    "//chrome/browser/ui:browser_commands",
 +    "//chrome/browser/ui:browser_window_header",
 +    "//chrome/browser/ui/browser_window",
@@ -182,13 +184,27 @@
    BrowserView* view = nullptr;
 --- a/chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.cc
 +++ b/chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.cc
-@@ -52,6 +52,9 @@ NewTabButtonMenuModel::NewTabButtonMenuM
+@@ -15,6 +15,7 @@
+ #include "chrome/browser/ui/tabs/split_tab_metrics.h"
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "chrome/browser/ui/views/tabs/shared/new_space_menu_model.h"
+ #include "chrome/grit/generated_resources.h"
+ #include "components/tab_groups/tab_group_id.h"
+ #include "components/tabs/public/tab_group.h"
+@@ -52,6 +53,15 @@ NewTabButtonMenuModel::NewTabButtonMenuM
  
    AddSeparator(ui::NORMAL_SEPARATOR);
    AddNewSplitTabItem();
 +
 +  AddSeparator(ui::NORMAL_SEPARATOR);
-+  AddItemWithStringId(IDC_NEW_SPACE, IDS_NEW_SPACE);
++  new_space_menu_model_ = std::make_unique<NewSpaceMenuModel>(browser_);
++  if (new_space_menu_model_->GetItemCount() > 1) {
++    AddSubMenuWithStringId(IDC_NEW_SPACE, IDS_NEW_SPACE,
++                           new_space_menu_model_.get());
++  } else {
++    AddItemWithStringId(IDC_NEW_SPACE, IDS_NEW_SPACE);
++  }
  }
  
  NewTabButtonMenuModel::~NewTabButtonMenuModel() = default;
@@ -212,3 +228,65 @@
  }
  
  #if BUILDFLAG(IS_WIN)
+--- a/chrome/browser/ui/views/tabs/shared/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/shared/BUILD.gn
+@@ -6,6 +6,7 @@ source_set("shared") {
+   sources = [
+     "drop_arrow.h",
+     "new_tab_button.h",
++    "new_space_menu_model.h",
+     "new_tab_button_menu_model.h",
+     "rounded_scroll_bar.h",
+     "tab_strip_combo_button.h",
+@@ -28,6 +29,7 @@ source_set("impl") {
+   sources = [
+     "drop_arrow.cc",
+     "new_tab_button.cc",
++    "new_space_menu_model.cc",
+     "new_tab_button_menu_model.cc",
+     "rounded_scroll_bar.cc",
+     "tab_strip_combo_button.cc",
+@@ -40,7 +42,10 @@ source_set("impl") {
+     "//chrome/app:command_ids",
+     "//chrome/app:generated_resources_grit",
+     "//chrome/app/vector_icons",
++    "//chrome/browser:browser_process",
+     "//chrome/browser:primitives",
++    "//chrome/browser/profiles:profile_manager",
++    "//chrome/browser/profiles:profile_util",
+     "//chrome/browser/ui:browser_actions",
+     "//chrome/browser/ui:browser_commands",
+     "//chrome/browser/ui:browser_window_header",
+@@ -58,6 +63,7 @@ source_set("impl") {
+     "//chrome/browser/ui/views/bookmarks",
+     "//chrome/browser/ui/views/bookmarks/saved_tab_groups",
+     "//chrome/browser/ui/views/frame",
++    "//chrome/browser/ui/views/frame:browser_spaces",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/views/helium:native_frame_materials",
+     "//chrome/browser/ui/views/tabs/organizer",
+--- a/chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.h
++++ b/chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.h
+@@ -5,11 +5,14 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_TABS_SHARED_NEW_TAB_BUTTON_MENU_MODEL_H_
+ #define CHROME_BROWSER_UI_VIEWS_TABS_SHARED_NEW_TAB_BUTTON_MENU_MODEL_H_
+ 
++#include <memory>
++
+ #include "base/memory/raw_ptr.h"
+ #include "ui/base/interaction/element_identifier.h"
+ #include "ui/menus/simple_menu_model.h"
+ 
+ class BrowserWindowInterface;
++class NewSpaceMenuModel;
+ 
+ class NewTabButtonMenuModel : public ui::SimpleMenuModel,
+                               public ui::SimpleMenuModel::Delegate {
+@@ -33,6 +36,7 @@ class NewTabButtonMenuModel : public ui:
+   void AddNewSplitTabItem();
+ 
+   raw_ptr<BrowserWindowInterface> browser_;
++  std::unique_ptr<NewSpaceMenuModel> new_space_menu_model_;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_TABS_SHARED_NEW_TAB_BUTTON_MENU_MODEL_H_

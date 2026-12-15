@@ -1,0 +1,22 @@
+--- a/chrome/browser/ui/profiles/profile_picker.cc
++++ b/chrome/browser/ui/profiles/profile_picker.cc
+@@ -200,17 +200,8 @@ StartupProfileMode ProfilePicker::GetSta
+     }
+   }
+ 
+-  size_t number_of_profiles = profile_manager->GetNumberOfProfiles();
+-  // Need to consider 0 profiles as this is what happens in some browser-tests.
+-  if (number_of_profiles <= 1) {
+-    return StartupProfileMode::kBrowserWindow;
+-  }
+-
+-  bool pref_enabled = g_browser_process->local_state()->GetBoolean(
+-      prefs::kBrowserShowProfilePickerOnStartup);
+-  if (pref_enabled) {
+-    return StartupProfileMode::kProfilePicker;
+-  }
++  // Profiles open as spaces of one window, so there is no profile to pick
++  // before the window opens.
+   return StartupProfileMode::kBrowserWindow;
+ }
+ 
