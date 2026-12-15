@@ -1,0 +1,101 @@
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -19,15 +19,18 @@
+ #include "chrome/browser/themes/theme_service.h"
+ #include "chrome/browser/themes/theme_service_factory.h"
+ #include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/animation/browser_animation_controller.h"
+ #include "chrome/browser/ui/browser_manager_service.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window_state.h"
+ #include "chrome/browser/ui/spaces/space_theme.h"
++#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
+ #include "chrome/browser/ui/sessions/session_service_browser_helper.h"
+ #include "chrome/browser/ui/unload_controller.h"
++#include "chrome/browser/ui/views/animations/tab_strip_animations.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+@@ -40,6 +43,8 @@
+ #include "chrome/browser/ui/views/helium/native_frame_materials.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/common/chrome_switches.h"
++#include "chrome/common/pref_names.h"
++#include "components/prefs/pref_service.h"
+ #include "ui/base/hit_test.h"
+ #include "ui/base/mojom/menu_source_type.mojom-shared.h"
+ #include "ui/base/mojom/window_show_state.mojom.h"
+@@ -70,6 +75,51 @@
+ #endif
+ namespace {
+ 
++// The prefs that lay out a window. A profile keeps them, but a window shows
++// one layout whichever of its spaces is shown.
++constexpr const char* kWindowLayoutPrefs[] = {
++    prefs::kHeliumLayout,
++    prefs::kHeliumVerticalRightAligned,
++    prefs::kVerticalTabsExpandOnHoverEnabled,
++    prefs::kHeliumZenMode,
++    prefs::kHeliumZenModeSidebarPinned,
++    prefs::kHeliumZenModeTopChromePinned,
++};
++
++// A space takes the window layout when it joins the window and when it is
++// shown, as the shown space may have changed it.
++void MatchWindowLayout(BrowserWindowInterface* shown,
++                       BrowserWindowInterface* showing) {
++  const PrefService* const source = shown->GetProfile()->GetPrefs();
++  PrefService* const target = showing->GetProfile()->GetPrefs();
++  if (source == target) {
++    return;
++  }
++  for (const char* const name : kWindowLayoutPrefs) {
++    target->Set(name, source->GetValue(name));
++  }
++}
++
++// The vertical tab strip is laid out for the window, so a space takes the
++// width and the collapsed state of the tab strip of the space shown before it.
++void MatchVerticalTabStrip(BrowserWindowInterface* shown,
++                           BrowserWindowInterface* showing) {
++  const tabs::VerticalTabStripStateController* const source =
++      tabs::VerticalTabStripStateController::From(shown);
++  tabs::VerticalTabStripStateController* const target =
++      tabs::VerticalTabStripStateController::From(showing);
++  if (!source || !target) {
++    return;
++  }
++  target->SetUncollapsedWidth(source->GetUncollapsedWidth());
++  if (target->IsCollapsed() != source->IsCollapsed()) {
++    target->RequestCollapse(source->IsCollapsed());
++    // The space shows already in its new state, not on its way to it.
++    BrowserAnimationController::From(showing)->Reset(
++        TabStripAnimations::kVerticalTabStrip);
++  }
++}
++
+ // Helper to track whether a ThemeChange event has been received by the widget.
+ class ThemeChangedObserver : public views::WidgetObserver {
+  public:
+@@ -276,6 +326,7 @@ std::vector<BrowserView*> BrowserWidget:
+ 
+ void BrowserWidget::AddBrowserView(std::unique_ptr<BrowserView> browser_view) {
+   browser_view->set_hosting_browser_widget(this);
++  MatchWindowLayout(browser_view_->browser(), browser_view->browser());
+   browser_view_host_->AddBrowserView(std::move(browser_view));
+ }
+ 
+@@ -287,6 +338,10 @@ void BrowserWidget::SetActiveBrowserView
+   // Only what shows the space changes. The theme, the icon and the taskbar
+   // identity belong to the window, see window_browser_view().
+   BrowserView* const previous_browser_view = browser_view_;
++  MatchWindowLayout(previous_browser_view->browser(),
++                    browser_view->browser());
++  MatchVerticalTabStrip(previous_browser_view->browser(),
++                        browser_view->browser());
+   browser_view_ = browser_view;
+   browser_view_host_->ShowBrowserView(browser_view);
+   root_view_->set_browser_view(browser_view);
