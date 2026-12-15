@@ -1,0 +1,81 @@
+--- a/chrome/browser/ui/startup/startup_browser_creator.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator.cc
+@@ -12,6 +12,7 @@
+ #include <utility>
+ 
+ #include "apps/switches.h"
++#include "base/auto_reset.h"
+ #include "base/command_line.h"
+ #include "base/debug/dump_without_crashing.h"
+ #include "base/feature_list.h"
+@@ -1490,6 +1491,8 @@ void StartupBrowserCreator::ProcessLastO
+   }
+ 
+   // Launch the profiles in the order they became active.
++  base::AutoReset<bool> launching_last_opened_profiles(
++      &launching_last_opened_profiles_, true);
+   for (Profile* profile : last_opened_profiles) {
+     CHECK(!profile->IsGuestSession(), base::NotFatalUntil::M162);
+ 
+--- a/chrome/browser/ui/startup/startup_browser_creator.h
++++ b/chrome/browser/ui/startup/startup_browser_creator.h
+@@ -114,6 +114,12 @@ class StartupBrowserCreator {
+   // opened window should not cause a session restore.
+   static bool InSynchronousProfileLaunch();
+ 
++  // Whether the browsers of the profiles that were open at the last exit are
++  // being launched. They open as spaces of one window.
++  bool is_launching_last_opened_profiles() const {
++    return launching_last_opened_profiles_;
++  }
++
+   // Launches a browser window associated with |profile|. |command_line| should
+   // be the command line passed to this process. |cur_dir| can be empty, which
+   // implies that the directory of the executable should be used.
+@@ -294,6 +300,8 @@ class StartupBrowserCreator {
+ 
+   static bool in_synchronous_profile_launch_;
+ 
++  bool launching_last_opened_profiles_ = false;
++
+   static bool is_launching_browser_for_last_profiles_;
+ };
+ 
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -222,6 +222,23 @@ BrowserWindowInterface* GetExistingBrows
+   return workspace_browser;
+ }
+ 
++// The first window that opened at startup, which the windows of the other
++// profiles that open at startup join as spaces, see BrowserViewHost.
++BrowserWindowInterface* FindStartupSpaceWindowBrowser() {
++  BrowserWindowInterface* space_window_browser = nullptr;
++  GlobalBrowserCollection::GetInstance()->ForEach(
++      [&](BrowserWindowInterface* browser) {
++        if (browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL ||
++            browser->GetProfile()->IsOffTheRecord()) {
++          return true;
++        }
++        space_window_browser = browser;
++        return false;
++      },
++      BrowserCollection::Order::kCreation);
++  return space_window_browser;
++}
++
+ }  // namespace
+ 
+ StartupBrowserCreatorImpl::StartupBrowserCreatorImpl(
+@@ -365,6 +382,11 @@ BrowserWindowInterface* StartupBrowserCr
+       params.user_title =
+           command_line_->GetSwitchValueUTF8(switches::kWindowName);
+     }
++    if (browser_creator_ &&
++        browser_creator_->is_launching_last_opened_profiles() &&
++        !profile_->IsOffTheRecord()) {
++      params.space_window_browser = FindStartupSpaceWindowBrowser();
++    }
+ 
+     browser = waap::CreateBrowserWindowAndRecordCreationSource(
+         std::move(params), waap::NewWindowCreationSource::kLaunch);
