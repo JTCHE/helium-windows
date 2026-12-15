@@ -1,0 +1,51 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -12357,6 +12357,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NEW_SPACE" desc="The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
+           New space
+         </message>
++        <message name="IDS_NAME_SPACE" desc="The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
++          Name space...
++        </message>
+       </if>
+       <if expr="use_titlecase">
+         <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="In Title Case: Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
+@@ -12380,6 +12383,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NEW_SPACE" desc="In Title Case: The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
+           New Space
+         </message>
++        <message name="IDS_NAME_SPACE" desc="In Title Case: The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
++          Name Space...
++        </message>
+       </if>
+ 
+         <message name="IDS_SAVED_TAB_GROUPS_V2_INTRO_IPH_APP_MENU_SYNCED_BODY" desc="The text of an IPH that shows up when the browser is started with tab groups defaulted to saved, sync is on, and there is no bookmarks bar.">
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1395,6 +1395,7 @@ source_set("browser_spaces") {
+     "//chrome/browser/ui:browser_window_header",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/tabs:tab_enums",
++    "//chrome/browser/ui/window_metadata",
+     "//ui/base",
+   ]
+ }
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -32,6 +32,7 @@ source_set("vertical") {
+     "//components/tabs:impl",
+     "//ui/base/metadata",
+     "//ui/gfx/geometry",
++    "//ui/menus",
+     "//ui/views",
+   ]
+ }
+@@ -49,6 +50,8 @@ source_set("impl") {
+   ]
+ 
+   deps = [
++    "//chrome/app:command_ids",
++    "//chrome/app:generated_resources_grit",
+     "//chrome/browser:primitives",
+     "//chrome/browser/glic",
+     "//chrome/browser/glic/browser_ui:glow",
