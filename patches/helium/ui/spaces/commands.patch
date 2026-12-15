@@ -1,0 +1,214 @@
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -121,6 +121,9 @@
+ #define IDC_CTRL_S_SHORTCUT             34090
+ #define IDC_TOGGLE_ZEN_MODE_TOP_CHROME_PIN 34091
+ #define IDC_TOGGLE_ZEN_MODE             34092
++#define IDC_NEW_SPACE                   34093
++#define IDC_SELECT_NEXT_SPACE           34094
++#define IDC_SELECT_PREVIOUS_SPACE       34095
+ 
+ // Tab group Commands
+ #define IDC_ADD_NEW_TAB_TO_GROUP      34100
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -1925,6 +1925,12 @@ are declared in tools/grit/grit_args.gni
+       <message name="IDS_SHORTCUT_COMMAND_TOGGLE_ZEN_MODE" desc="Command name shown on the Settings shortcuts page for turning frameless mode on or off.">
+         Toggle frameless mode
+       </message>
++      <message name="IDS_SHORTCUT_COMMAND_SELECT_NEXT_SPACE" desc="Command name shown on the Settings shortcuts page for switching to the next space in the window.">
++        Next space
++      </message>
++      <message name="IDS_SHORTCUT_COMMAND_SELECT_PREVIOUS_SPACE" desc="Command name shown on the Settings shortcuts page for switching to the previous space in the window.">
++        Previous space
++      </message>
+       <message name="IDS_SHORTCUT_COMMAND_TOGGLE_DEV_TOOLS" desc="Command name shown on the Settings shortcuts page for toggling Developer Tools.">
+         Toggle developer tools
+       </message>
+@@ -12348,6 +12354,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NEW_TAB_GROUP" desc="The label of a context menu item for creating a new tab group.">
+           New tab group
+         </message>
++        <message name="IDS_NEW_SPACE" desc="The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
++          New space
++        </message>
+       </if>
+       <if expr="use_titlecase">
+         <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="In Title Case: Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
+@@ -12368,6 +12377,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NEW_TAB_GROUP" desc="The label of a context menu item for creating a new tab group.">
+           New Tab Group
+         </message>
++        <message name="IDS_NEW_SPACE" desc="In Title Case: The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
++          New Space
++        </message>
+       </if>
+ 
+         <message name="IDS_SAVED_TAB_GROUPS_V2_INTRO_IPH_APP_MENU_SYNCED_BODY" desc="The text of an IPH that shows up when the browser is started with tab groups defaulted to saved, sync is on, and there is no bookmarks bar.">
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -679,6 +679,7 @@ if (!is_android) {
+     sources = [ "browser_command_controller.cc" ]
+     public_deps = [ ":browser_command_controller" ]
+     deps = [
++      "//chrome/browser/ui/views/frame:browser_spaces",
+       ":accelerator_table",
+       ":browser_actions",
+       ":browser_commands",
+--- a/chrome/browser/ui/accelerator_table.cc
++++ b/chrome/browser/ui/accelerator_table.cc
+@@ -84,6 +84,10 @@ constexpr AcceleratorMapping kAccelerato
+     {ui::VKEY_TAB, ui::EF_SHIFT_DOWN | ui::EF_CONTROL_DOWN,
+      IDC_CYCLE_TO_PREV_TAB},
+     {ui::VKEY_PRIOR, ui::EF_CONTROL_DOWN, IDC_SELECT_PREVIOUS_TAB},
++    {ui::VKEY_RIGHT, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN,
++     IDC_SELECT_NEXT_SPACE},
++    {ui::VKEY_LEFT, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN,
++     IDC_SELECT_PREVIOUS_SPACE},
+     {ui::VKEY_1, ui::EF_PLATFORM_ACCELERATOR, IDC_SELECT_TAB_0},
+     {ui::VKEY_NUMPAD1, ui::EF_PLATFORM_ACCELERATOR, IDC_SELECT_TAB_0},
+     {ui::VKEY_2, ui::EF_PLATFORM_ACCELERATOR, IDC_SELECT_TAB_1},
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -99,6 +99,7 @@
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
++#include "chrome/browser/ui/views/frame/browser_spaces.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/side_panel/tabs_from_other_devices/tabs_from_other_devices_side_panel_coordinator.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+@@ -1597,6 +1598,15 @@ void BrowserCommandController::HandleCom
+           !pref_service->GetBoolean(prefs::kHeliumZenMode));
+       break;
+     }
++    case IDC_NEW_SPACE:
++      spaces::NewSpace(browser_);
++      break;
++    case IDC_SELECT_NEXT_SPACE:
++      spaces::SelectNextSpace(browser_);
++      break;
++    case IDC_SELECT_PREVIOUS_SPACE:
++      spaces::SelectPreviousSpace(browser_);
++      break;
+     // Hosted App commands
+     case IDC_COPY_URL:
+       CopyURL(browser_, browser_->tab_strip_model()->GetActiveWebContents());
+@@ -2173,6 +2183,10 @@ void BrowserCommandController::InitComma
+   command_updater_->UpdateCommandEnabled(IDC_TOGGLE_ZEN_MODE_TOP_CHROME_PIN,
+                                          false);
+   command_updater_->UpdateCommandEnabled(IDC_TOGGLE_ZEN_MODE, normal_window);
++  command_updater_->UpdateCommandEnabled(IDC_NEW_SPACE, normal_window);
++  command_updater_->UpdateCommandEnabled(IDC_SELECT_NEXT_SPACE, normal_window);
++  command_updater_->UpdateCommandEnabled(IDC_SELECT_PREVIOUS_SPACE,
++                                         normal_window);
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   command_updater_->UpdateCommandEnabled(IDC_SCHEDULED_RESTART_DIALOG, true);
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+--- a/chrome/browser/ui/browser_window/public/create_browser_window.h
++++ b/chrome/browser/ui/browser_window/public/create_browser_window.h
+@@ -179,6 +179,10 @@ struct BrowserWindowCreateParams {
+   // focused state.
+   std::optional<tab_groups::TabGroupId> focused_tab_group_id;
+ 
++  // The browser whose window takes in this browser as another space. Unset for
++  // a browser that gets a window of its own.
++  raw_ptr<BrowserWindowInterface> space_window_browser = nullptr;
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // If set, the browser should be created on the display given by
+   // `display_id`.
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1356,6 +1356,7 @@ source_set("browser_window_factory") {
+     ":browser_native_widget_factory",
+     ":browser_widget",
+     "//build:buildflag_header_h",
++    "//chrome/browser/ui:browser_init_state",
+     "//chrome/browser/ui:browser_window_deleter",
+     "//chrome/browser/ui/fullscreen",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+@@ -1377,6 +1378,20 @@ source_set("browser_window_factory") {
+   }
+ }
+ 
++source_set("browser_spaces") {
++  public = [ "browser_spaces.h" ]
++  sources = [ "browser_spaces.cc" ]
++  deps = [
++    ":browser_view_header",
++    ":browser_widget",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/ui:browser_commands",
++    "//chrome/browser/ui:browser_window_header",
++    "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/tabs:tab_enums",
++  ]
++}
++
+ source_set("browser_native_widget_factory") {
+   public = [ "browser_native_widget_factory.h" ]
+   sources = [ "browser_native_widget_factory.cc" ]
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -5,6 +5,7 @@
+ #include <memory>
+ 
+ #include "build/build_config.h"
++#include "chrome/browser/ui/browser_init_state.h"
+ #include "chrome/browser/ui/browser_window_deleter.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+@@ -45,6 +46,20 @@ BrowserWindow::CreateBrowserWindow(Brows
+   // See crbug.com/40171404#comment5
+   aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
+ #endif
++  // A space joins the window of another browser.
++  if (BrowserWindowInterface* const space_window_browser =
++          BrowserInitState::From(browser)
++              ->create_params()
++              .space_window_browser) {
++    auto space_view = std::make_unique<BrowserView>(browser);
++    BrowserView* const space_view_ptr = space_view.get();
++    BrowserView::GetBrowserViewForBrowser(space_window_browser)
++        ->browser_widget()
++        ->AddBrowserView(std::move(space_view));
++    return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
++        space_view_ptr);
++  }
++
+   // Create the view and the frame. The frame will attach itself via the view
+   // so we don't need to do anything with the pointer.
+   BrowserView* view = nullptr;
+--- a/chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.cc
++++ b/chrome/browser/ui/views/tabs/shared/new_tab_button_menu_model.cc
+@@ -52,6 +52,9 @@ NewTabButtonMenuModel::NewTabButtonMenuM
+ 
+   AddSeparator(ui::NORMAL_SEPARATOR);
+   AddNewSplitTabItem();
++
++  AddSeparator(ui::NORMAL_SEPARATOR);
++  AddItemWithStringId(IDC_NEW_SPACE, IDS_NEW_SPACE);
+ }
+ 
+ NewTabButtonMenuModel::~NewTabButtonMenuModel() = default;
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -132,6 +132,7 @@
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/browser_widget.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
+@@ -1372,7 +1373,8 @@ void NewIncognitoWindow(Profile* profile
+ 
+ void CloseWindow(BrowserWindowInterface* browser) {
+   base::RecordAction(UserMetricsAction("CloseWindow"));
+-  browser->GetWindow()->Close();
++  // Close the whole window, not only the space of `browser`.
++  BrowserView::GetBrowserViewForBrowser(browser)->browser_widget()->Close();
+ }
+ 
+ #if BUILDFLAG(IS_WIN)

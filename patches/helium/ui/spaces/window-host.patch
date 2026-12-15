@@ -1,0 +1,739 @@
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -3325,7 +3325,11 @@ source_set("browser_widget") {
+ }
+ 
+ source_set("browser_widget_impl") {
+-  sources = [ "browser_widget.cc" ]
++  sources = [
++    "browser_view_host.cc",
++    "browser_view_host.h",
++    "browser_widget.cc",
++  ]
+   public_deps = [ ":browser_widget" ]
+   deps = [
+     ":browser_frame_view",
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host.h
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host.h
+@@ -32,6 +32,10 @@ class BrowserDesktopWindowTreeHost {
+   // Returns true if the OS takes care of showing the system menu. Returning
+   // false means BrowserWidget handles showing the system menu.
+   virtual bool UsesNativeSystemMenu() const = 0;
++
++  // Called when the first space of the window closes, and the BrowserView of
++  // another space gives the window its theme, icon and taskbar identity.
++  virtual void WindowBrowserViewChanged(BrowserView* browser_view) = 0;
+ };
+ 
+ #endif  // CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_DESKTOP_WINDOW_TREE_HOST_H_
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.cc
+@@ -202,6 +202,11 @@ void BrowserDesktopWindowTreeHostLinux::
+   SizeConstraintsChanged();
+ }
+ 
++void BrowserDesktopWindowTreeHostLinux::WindowBrowserViewChanged(
++    BrowserView* browser_view) {
++  browser_view_ = browser_view;
++}
++
+ void BrowserDesktopWindowTreeHostLinux::ClientDestroyedWidget() {
+ #if BUILDFLAG(USE_DBUS)
+   dbus_appmenu_.reset();
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_linux.h
+@@ -68,6 +68,7 @@ class BrowserDesktopWindowTreeHostLinux
+   // BrowserDesktopWindowTreeHost:
+   DesktopWindowTreeHost* AsDesktopWindowTreeHost() override;
+   bool UsesNativeSystemMenu() const override;
++  void WindowBrowserViewChanged(BrowserView* browser_view) override;
+ 
+   // BrowserWindowTreeHostPlatform:
+   void FrameTypeChanged() override;
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.cc
+@@ -394,6 +394,10 @@ void BrowserDesktopWindowTreeHostWin::Ha
+   }
+ 
+   DesktopWindowTreeHostWin::HandleCreate();
++  UpdateProfileWindowProperties();
++}
++
++void BrowserDesktopWindowTreeHostWin::UpdateProfileWindowProperties() {
+   browser_window_property_manager_ =
+       BrowserWindowPropertyManager::CreateBrowserWindowPropertyManager(
+           browser_view_, GetHWND());
+@@ -547,6 +551,14 @@ bool BrowserDesktopWindowTreeHostWin::Sh
+   return false;
+ }
+ 
++void BrowserDesktopWindowTreeHostWin::WindowBrowserViewChanged(
++    BrowserView* browser_view) {
++  browser_view_ = browser_view;
++  // The system menu and the taskbar properties come from its profile.
++  system_menu_.reset();
++  UpdateProfileWindowProperties();
++}
++
+ void BrowserDesktopWindowTreeHostWin::ClientDestroyedWidget() {
+   profile_observation_.Reset();
+   system_menu_.reset();
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.h
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_win.h
+@@ -51,10 +51,15 @@ class BrowserDesktopWindowTreeHostWin
+  private:
+   views::NativeMenuWin* GetSystemMenu();
+ 
++  // Sets the taskbar properties and the window icon from the profile of
++  // `browser_view_`.
++  void UpdateProfileWindowProperties();
++
+   // Overridden from BrowserDesktopWindowTreeHost:
+   DesktopWindowTreeHost* AsDesktopWindowTreeHost() override;
+   void ShowCustomSystemMenu(const gfx::Point& screen_point) override;
+   bool UsesNativeSystemMenu() const override;
++  void WindowBrowserViewChanged(BrowserView* browser_view) override;
+ 
+   // Overridden from DesktopWindowTreeHostWin:
+   void Init(const views::Widget::InitParams& params) override;
+--- a/chrome/browser/ui/views/frame/browser_native_widget.h
++++ b/chrome/browser/ui/views/frame/browser_native_widget.h
+@@ -12,6 +12,7 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/views/widget/widget.h"
+ 
++class BrowserView;
+ class BrowserWidget;
+ enum class TabDragKind;
+ 
+@@ -72,6 +73,10 @@ class BrowserNativeWidget {
+   // Called when the tab drag kind for this frame changes.
+   virtual void TabDraggingKindChanged(TabDragKind tab_drag_kind) {}
+ 
++  // Called when the first space of the window closes, and the BrowserView of
++  // another space gives the window its theme, icon and taskbar identity.
++  virtual void WindowBrowserViewChanged(BrowserView* browser_view) = 0;
++
+ #if BUILDFLAG(IS_MAC)
+   // Causes the screen reader to announce |text| against the remote window. If
+   // the current user is not using a screen reader or if there is no remote
+--- a/chrome/browser/ui/views/frame/browser_native_widget_aura.cc
++++ b/chrome/browser/ui/views/frame/browser_native_widget_aura.cc
+@@ -124,6 +124,12 @@ bool BrowserNativeWidgetAura::ShouldUseI
+   return true;
+ }
+ 
++void BrowserNativeWidgetAura::WindowBrowserViewChanged(
++    BrowserView* browser_view) {
++  browser_view_ = browser_view;
++  browser_desktop_window_tree_host_->WindowBrowserViewChanged(browser_view);
++}
++
+ void BrowserNativeWidgetAura::ClientDestroyedWidget() {
+   browser_widget_ = nullptr;
+   browser_view_ = nullptr;
+--- a/chrome/browser/ui/views/frame/browser_native_widget_aura.h
++++ b/chrome/browser/ui/views/frame/browser_native_widget_aura.h
+@@ -64,6 +64,7 @@ class BrowserNativeWidgetAura : public v
+   bool HandleKeyboardEvent(const input::NativeWebKeyboardEvent& event) override;
+   bool ShouldRestorePreviousBrowserWidgetState() const override;
+   bool ShouldUseInitialVisibleOnAllWorkspaces() const override;
++  void WindowBrowserViewChanged(BrowserView* browser_view) override;
+   void ClientDestroyedWidget() override;
+ 
+  private:
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.h
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.h
+@@ -68,6 +68,7 @@ class BrowserNativeWidgetMac : public vi
+   bool HandleKeyboardEvent(const input::NativeWebKeyboardEvent& event) override;
+   bool ShouldRestorePreviousBrowserWidgetState() const override;
+   bool ShouldUseInitialVisibleOnAllWorkspaces() const override;
++  void WindowBrowserViewChanged(BrowserView* browser_view) override;
+   void AnnounceTextInInProcessWindow(const std::u16string& text) override;
+ 
+  protected:
+--- a/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
++++ b/chrome/browser/ui/views/frame/browser_native_widget_mac.mm
+@@ -832,6 +832,11 @@ bool BrowserNativeWidgetMac::ShouldUseIn
+   return true;
+ }
+ 
++void BrowserNativeWidgetMac::WindowBrowserViewChanged(
++    BrowserView* browser_view) {
++  browser_view_ = browser_view;
++}
++
+ void BrowserNativeWidgetMac::AnnounceTextInInProcessWindow(
+     const std::u16string& text) {
+   NSAccessibilityPriorityLevel priority = NSAccessibilityPriorityHigh;
+--- a/chrome/browser/ui/views/frame/browser_root_view.h
++++ b/chrome/browser/ui/views/frame/browser_root_view.h
+@@ -71,6 +71,11 @@ class BrowserRootView : public views::in
+ 
+   // You must call set_tabstrip before this class will accept drops.
+   BrowserRootView(BrowserView* browser_view, views::Widget* widget);
++
++  // Points drops and wheel events at the BrowserView that the window shows.
++  void set_browser_view(BrowserView* browser_view) {
++    browser_view_ = browser_view;
++  }
+   BrowserRootView(const BrowserRootView&) = delete;
+   BrowserRootView& operator=(const BrowserRootView&) = delete;
+   ~BrowserRootView() override;
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -1374,7 +1374,19 @@ BrowserView* BrowserView::GetBrowserView
+   if (!browser->GetWindow() || !browser->GetWindow()->GetNativeWindow()) {
+     return nullptr;
+   }
+-  return GetBrowserViewForNativeWindow(browser->GetWindow()->GetNativeWindow());
++  BrowserView* browser_view =
++      GetBrowserViewForNativeWindow(browser->GetWindow()->GetNativeWindow());
++  if (!browser_view || browser_view->browser() == browser) {
++    return browser_view;
++  }
++  // The window shows another space, and holds the view of this one too.
++  for (BrowserView* space_view :
++       browser_view->browser_widget()->GetBrowserViews()) {
++    if (space_view->browser() == browser) {
++      return space_view;
++    }
++  }
++  return nullptr;
+ }
+ 
+ // static
+@@ -2383,6 +2395,8 @@ void BrowserView::Show() {
+   BrowserActiveStateManager::From(browser())->DidBecomeActive();
+ #endif
+ 
++  browser_widget_->SetActiveBrowserView(this);
++
+   // If the window is already visible, just activate it.
+   if (browser_widget_->IsVisible()) {
+     browser_widget_->Activate();
+@@ -2436,7 +2450,7 @@ void BrowserView::Hide() {
+ }
+ 
+ bool BrowserView::IsVisible() const {
+-  return browser_widget_->IsVisible();
++  return browser_widget_->IsVisible() && IsActiveInBrowserWidget();
+ }
+ 
+ void BrowserView::SetBounds(const gfx::Rect& bounds) {
+@@ -2460,6 +2474,21 @@ void BrowserView::SetBounds(const gfx::R
+ }
+ 
+ void BrowserView::Close() {
++  // Closing one space keeps the window open for the others. Like closing the
++  // widget, this finishes asynchronously.
++  if (browser_widget_->GetBrowserViews().size() > 1) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(
++                       [](base::WeakPtr<BrowserView> browser_view) {
++                         if (browser_view) {
++                           browser_view->browser_widget()->CloseBrowserView(
++                               browser_view.get());
++                         }
++                       },
++                       weak_ptr_factory_.GetWeakPtr()));
++    return;
++  }
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   if (browser_shutdown::HasShutdownStarted()) {
+     browser_widget_->SetVisibilityChangedAnimationsEnabled(false);
+@@ -2494,6 +2523,8 @@ void BrowserView::Activate() {
+   }
+ #endif
+ 
++  browser_widget_->SetActiveBrowserView(this);
++
+ #if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_CHROMEOS)
+   // Update the list managed by `BrowserList` synchronously the same way
+   // `BrowserView::Show()` does.
+@@ -2507,7 +2538,7 @@ void BrowserView::Deactivate() {
+ }
+ 
+ bool BrowserView::IsActive() const {
+-  return browser_widget_->IsActive();
++  return browser_widget_->IsActive() && IsActiveInBrowserWidget();
+ }
+ 
+ void BrowserView::FlashFrame(bool flash) {
+@@ -5007,6 +5038,8 @@ void BrowserView::OnWidgetDestroying(vie
+ 
+ void BrowserView::OnWidgetActivationChanged(views::Widget* widget,
+                                             bool active) {
++  // The window is active for the space that it shows only.
++  active = active && IsActiveInBrowserWidget();
+   if (browser_->GetWindow()) {
+     if (active) {
+       if (restore_focus_on_activation_.has_value() &&
+@@ -5120,13 +5153,20 @@ void BrowserView::CloseTabSearchBubble()
+ void BrowserView::DeleteBrowserWindow() {
+   CHECK(browser_widget_);
+ 
++  // Other spaces still use the window, so only this view goes away.
++  if (browser_widget_->GetBrowserViews().size() > 1) {
++    browser_widget_->RemoveBrowserView(this);
++    // `this` is deleted.
++    return;
++  }
++
+   // Window placement is expected to be saved when the window closes.
+   // Determination for whether placement should be saved depends on the
+   // BrowserWidget object. `SaveWindowPlacementIfNeeded()` must be called here
+   // before the frame is destroyed to mitigate UAF risk.
+   browser_widget_->SaveWindowPlacementIfNeeded();
+ 
+-  browser_widget_.reset();
++  owned_browser_widget_.reset();
+   // BrowserWidget owns BrowserView in its views::View hierarchy and `this` will
+   // not be valid after this returns.
+ }
+@@ -5923,20 +5963,14 @@ void BrowserView::AddedToWidget() {
+   fallback_popup_anchor_ = std::make_unique<views::ViewSubregionAnchor>(
+       kFallbackPopupAnchorElementId, *this);
+ 
+-  // Stow a pointer to this object onto the window handle so that we can get at
+-  // it later when all we have is a native view.
+-  GetWidget()->SetNativeWindowProperty(kBrowserViewKey, this);
+-
+-  // Stow a pointer to the browser's profile onto the window handle so that we
+-  // can get it later when all we have is a native view.
+-  GetWidget()->SetNativeWindowProperty(Profile::kProfileKey,
+-                                       browser_->GetProfile());
+-
++  if (IsActiveInBrowserWidget()) {
++    SetNativeWindowProperties();
+ #if defined(USE_AURA)
+-  // Stow a pointer to the browser's profile onto the window handle so
+-  // that windows will be styled with the appropriate NativeTheme.
+-  SetThemeProfileForWindow(GetNativeWindow(), browser_->GetProfile());
++    // Stow a pointer to the browser's profile onto the window handle so
++    // that windows will be styled with the appropriate NativeTheme.
++    SetThemeProfileForWindow(GetNativeWindow(), browser_->GetProfile());
+ #endif
++  }
+ 
+   toolbar_->Init();
+ 
+@@ -7130,6 +7164,32 @@ const WebAppFrameToolbarView* BrowserVie
+   return web_app_frame_toolbar_;
+ }
+ 
++void BrowserView::SetNativeWindowProperties() {
++  // Stow a pointer to this object onto the window handle so that we can get at
++  // it later when all we have is a native view.
++  GetWidget()->SetNativeWindowProperty(kBrowserViewKey, this);
++
++  // Stow a pointer to the browser's profile onto the window handle so that we
++  // can get it later when all we have is a native view.
++  GetWidget()->SetNativeWindowProperty(Profile::kProfileKey,
++                                       browser_->GetProfile());
++}
++
++bool BrowserView::IsActiveInBrowserWidget() const {
++  return browser_widget_->browser_view() == this;
++}
++
++void BrowserView::ActiveInBrowserWidgetChanged() {
++  if (IsActiveInBrowserWidget()) {
++    SetNativeWindowProperties();
++  }
++  PaintAsActiveChanged();
++  OnWidgetActivationChanged(GetWidget(), GetWidget()->IsActive());
++  if (IsActiveInBrowserWidget()) {
++    RestoreFocus();
++  }
++}
++
+ void BrowserView::PaintAsActiveChanged() {
+   // Do not propagate Browser active state changes if the Browser has already
+   // been scheduled for destruction.
+@@ -7137,7 +7197,8 @@ void BrowserView::PaintAsActiveChanged()
+     return;
+   }
+ 
+-  const bool is_active = browser_widget_->ShouldPaintAsActive();
++  const bool is_active =
++      browser_widget_->ShouldPaintAsActive() && IsActiveInBrowserWidget();
+ 
+   // TODO: Unify semantics of "active" between the BrowserList and
+   // BrowserWindowInterface clients. The latter is more accurate definition
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -174,15 +174,32 @@ class BrowserView : public BrowserWindow
+   BrowserView& operator=(const BrowserView&) = delete;
+   ~BrowserView() override;
+ 
++  // Makes this view the owner of `widget`, which hosts it.
+   void set_browser_widget(std::unique_ptr<BrowserWidget> widget) {
+-    browser_widget_ = std::move(widget);
++    owned_browser_widget_ = std::move(widget);
++    set_hosting_browser_widget(owned_browser_widget_.get());
++  }
++  // Sets the widget that hosts this view, when the view of another space in
++  // the same window owns it.
++  void set_hosting_browser_widget(BrowserWidget* widget) {
++    browser_widget_ = widget;
+     paint_as_active_subscription_ =
+         browser_widget_->RegisterPaintAsActiveChangedCallback(
+             base::BindRepeating(&BrowserView::PaintAsActiveChanged,
+                                 base::Unretained(this)));
+   }
++  // Gives up the widget, if this view owns it.
++  std::unique_ptr<BrowserWidget> ReleaseBrowserWidget() {
++    return std::move(owned_browser_widget_);
++  }
+   BrowserWidget* browser_widget() const { return browser_widget_.get(); }
+ 
++  // Whether the window shows this view, rather than the view of another space.
++  bool IsActiveInBrowserWidget() const;
++
++  // Called by BrowserWidget when the window starts or stops showing this view.
++  void ActiveInBrowserWidgetChanged();
++
+   // Returns a pointer to the BrowserView* interface implementation (an
+   // instance of this object, typically) for a given native window, or null if
+   // there is no such association.
+@@ -1152,6 +1169,10 @@ class BrowserView : public BrowserWindow
+   const WebAppFrameToolbarView* web_app_frame_toolbar() const;
+ 
+   void PaintAsActiveChanged();
++
++  // Stows this view and its profile onto the native window, for code that
++  // only has the window.
++  void SetNativeWindowProperties();
+   void FrameColorsChanged();
+ 
+   // Called by BrowserWindowThemeObserver when the theme changes.
+@@ -1183,8 +1204,12 @@ class BrowserView : public BrowserWindow
+   class ExclusiveAccessContextImpl;
+   std::unique_ptr<ExclusiveAccessContextImpl> exclusive_access_context_;
+ 
+-  // The BrowserWidget that owns this view.
+-  std::unique_ptr<BrowserWidget> browser_widget_;
++  // The BrowserWidget that hosts this view.
++  raw_ptr<BrowserWidget> browser_widget_ = nullptr;
++
++  // The BrowserWidget, if this view owns it. A window hosts the views of
++  // several spaces, and one of them owns it.
++  std::unique_ptr<BrowserWidget> owned_browser_widget_;
+ 
+   // The owning BrowserWindowInterface object. `browser_` will outlive this.
+   const raw_ptr<BrowserWindowInterface> browser_;
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -10,6 +10,7 @@
+ #include "base/command_line.h"
+ #include "base/feature_list.h"
+ #include "base/functional/bind.h"
++#include "base/memory/ptr_util.h"
+ #include "base/metrics/user_metrics.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+@@ -31,6 +32,7 @@
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+ #include "chrome/browser/ui/views/frame/browser_root_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++#include "chrome/browser/ui/views/frame/browser_view_host.h"
+ #include "chrome/browser/ui/views/frame/glass_frame_service.h"
+ #include "chrome/browser/ui/views/frame/system_menu_model_builder.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+@@ -98,6 +100,13 @@ bool IsUsingLinuxSystemTheme(Profile* pr
+ #endif
+ }
+ 
++// Destroys a browser whose window is going away, without asking the user.
++void DestroyClosingBrowser(BrowserWindowInterface* browser) {
++  UnloadController::From(browser)->set_force_skip_warning_user_on_close(true);
++  UnloadController::From(browser)->OnWindowClosing();
++  BrowserManagerService::SynchronouslyDestroyBrowser(browser);
++}
++
+ }  // namespace
+ 
+ ////////////////////////////////////////////////////////////////////////////////
+@@ -107,7 +116,8 @@ BrowserWidget::BrowserWidget(BrowserView
+     : browser_native_widget_(nullptr),
+       root_view_(nullptr),
+       browser_frame_view_(nullptr),
+-      browser_view_(browser_view) {
++      browser_view_(browser_view),
++      window_browser_view_(browser_view) {
+   // Don't focus anything on creation, selecting a tab will set the focus.
+   set_focus_on_creation(false);
+   views::WidgetStationarityMonitor::GetInstance().TrackWidget(*this);
+@@ -141,7 +151,11 @@ void BrowserWidget::InitBrowserWidget()
+   views::Widget::InitParams params = browser_native_widget_->GetWidgetParams(
+       views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+   params.name = "BrowserWidget";
+-  params.delegate = browser_view_;
++  // The view hierarchy owns the host as the client view, and the host owns
++  // the BrowserView.
++  browser_view_host_ =
++      new BrowserViewHost(*this, base::WrapUnique(browser_view_.get()));
++  params.delegate = browser_view_host_;
+ 
+   BrowserWindowInterface* browser = browser_view_->browser();
+   if (browser->GetType() == BrowserWindowInterface::Type::TYPE_FLOATING) {
+@@ -255,6 +269,69 @@ BrowserFrameView* BrowserWidget::GetFram
+   return browser_frame_view_;
+ }
+ 
++std::vector<BrowserView*> BrowserWidget::GetBrowserViews() const {
++  return browser_view_host_->GetBrowserViews();
++}
++
++void BrowserWidget::AddBrowserView(std::unique_ptr<BrowserView> browser_view) {
++  browser_view->set_hosting_browser_widget(this);
++  browser_view_host_->AddBrowserView(std::move(browser_view));
++}
++
++void BrowserWidget::SetActiveBrowserView(BrowserView* browser_view) {
++  if (browser_view == browser_view_) {
++    return;
++  }
++
++  // Only what shows the space changes. The theme, the icon and the taskbar
++  // identity belong to the window, see window_browser_view().
++  BrowserView* const previous_browser_view = browser_view_;
++  browser_view_ = browser_view;
++  browser_view_host_->ShowBrowserView(browser_view);
++  root_view_->set_browser_view(browser_view);
++  browser_frame_view_->SetBrowserView(browser_view);
++  menu_model_builder_.reset();
++  UpdateWindowTitle();
++
++  previous_browser_view->ActiveInBrowserWidgetChanged();
++  browser_view->ActiveInBrowserWidgetChanged();
++}
++
++void BrowserWidget::CloseBrowserView(BrowserView* browser_view) {
++  if (static_cast<views::ClientView*>(browser_view)->OnWindowCloseRequested() ==
++      views::CloseRequestResult::kCannotClose) {
++    // The browser closes the space again once its tabs allow it.
++    return;
++  }
++  DestroyClosingBrowser(browser_view->browser());
++}
++
++void BrowserWidget::RemoveBrowserView(BrowserView* browser_view) {
++  const std::vector<BrowserView*> browser_views = GetBrowserViews();
++  CHECK_GT(browser_views.size(), 1u);
++
++  if (browser_view == browser_view_) {
++    SetActiveBrowserView(browser_views[0] == browser_view ? browser_views[1]
++                                                          : browser_views[0]);
++  }
++
++  // The widget lives as long as any space in it, so its owner hands it over.
++  if (std::unique_ptr<BrowserWidget> widget =
++          browser_view->ReleaseBrowserWidget()) {
++    browser_view_->set_browser_widget(std::move(widget));
++  }
++
++  browser_view->browser()->GetFeatures().TearDownPreBrowserWindowDestruction();
++  browser_view_host_->RemoveBrowserView(browser_view);
++
++  if (browser_view == window_browser_view_) {
++    window_browser_view_ = GetBrowserViews().front();
++    browser_native_widget_->WindowBrowserViewChanged(window_browser_view_);
++    UserChangedTheme(BrowserThemeChangeType::kBrowserTheme);
++    UpdateWindowIcon();
++  }
++}
++
+ bool BrowserWidget::ShouldSaveWindowPlacement() const {
+   return browser_native_widget_ &&
+          browser_native_widget_->ShouldSaveWindowPlacement();
+@@ -356,7 +433,7 @@ const ui::ThemeProvider* BrowserWidget::
+   // fallback to the un-themed baseline provider so custom extension
+   // theme images are suppressed.
+   if (user_color_override().has_value()) {
+-    Profile* profile = browser_view_->browser()->GetProfile();
++    Profile* profile = window_browser_view_->browser()->GetProfile();
+     return &ThemeServiceFactory::GetForProfile(profile)
+                 ->GetDefaultThemeProvider();
+   }
+@@ -364,7 +441,7 @@ const ui::ThemeProvider* BrowserWidget::
+ }
+ 
+ const ui::ThemeProvider* BrowserWidget::GetBaseThemeProvider() const {
+-  BrowserWindowInterface* browser = browser_view_->browser();
++  BrowserWindowInterface* browser = window_browser_view_->browser();
+   auto* app_controller = web_app::AppBrowserController::From(browser);
+   // Ignore the system theme for web apps with window-controls-overlay as the
+   // display_override so the web contents can blend with the overlay by using
+@@ -387,7 +464,7 @@ ui::ColorProviderKey::ThemeInitializerSu
+     return nullptr;
+   }
+ 
+-  BrowserWindowInterface* browser = browser_view_->browser();
++  BrowserWindowInterface* browser = window_browser_view_->browser();
+   auto* app_controller = web_app::AppBrowserController::From(browser);
+   // Ignore the system theme for web apps with window-controls-overlay as the
+   // display_override so the web contents can blend with the overlay by using
+@@ -412,6 +489,15 @@ void BrowserWidget::OnNativeWidgetWorksp
+ 
+ void BrowserWidget::OnNativeWidgetDestroyed() {
+   browser_native_widget_ = nullptr;
++
++  // The browsers of the other spaces go first, because destroying the browser
++  // of the shown space destroys this widget.
++  for (BrowserView* browser_view : GetBrowserViews()) {
++    if (browser_view != browser_view_) {
++      DestroyClosingBrowser(browser_view->browser());
++    }
++  }
++
+   BrowserWindowInterface* const browser = browser_view_->browser();
+ 
+   // Current expectations are that the Browser is destroyed synchronously when
+@@ -517,7 +603,7 @@ ui::ColorProviderKey BrowserWidget::GetC
+   // below via `GetCustomTheme()`.
+   ui::ColorProviderKey key = GetNativeTheme()->GetColorProviderKey(nullptr);
+ 
+-  BrowserWindowInterface* const browser = browser_view_->browser();
++  BrowserWindowInterface* const browser = window_browser_view_->browser();
+   Profile* const profile = browser->GetProfile();
+   const auto* theme_service = ThemeServiceFactory::GetForProfile(profile);
+   CHECK(theme_service);
+@@ -582,9 +668,9 @@ void BrowserWidget::SelectNativeTheme()
+   // the developer-provided theme color for a better experience. Context:
+   // https://crbug.com/40771982.
+   const auto* linux_ui_theme =
+-      ui::LinuxUiTheme::GetForProfile(browser_view_->GetProfile());
++      ui::LinuxUiTheme::GetForProfile(window_browser_view_->GetProfile());
+   SetNativeTheme(linux_ui_theme &&
+-                         !browser_view_->AppUsesWindowControlsOverlay()
++                         !window_browser_view_->AppUsesWindowControlsOverlay()
+                      ? linux_ui_theme->GetNativeTheme()
+                      : native_theme);
+ #endif
+@@ -636,11 +722,11 @@ bool BrowserWidget::RegenerateFrameOnThe
+ bool BrowserWidget::IsIncognitoBrowser() const {
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch("enable-incognito-themes"))
+     return false;
+-  return browser_view_->browser()->GetProfile()->IsIncognitoProfile();
++  return window_browser_view_->browser()->GetProfile()->IsIncognitoProfile();
+ }
+ 
+ bool BrowserWidget::IsEnterpriseIsolatedModeBrowser() const {
+-  return browser_view_->browser()
++  return window_browser_view_->browser()
+       ->GetProfile()
+       ->IsEnterpriseIsolatedModeProfile();
+ }
+--- a/chrome/browser/ui/views/frame/browser_widget.h
++++ b/chrome/browser/ui/views/frame/browser_widget.h
+@@ -5,6 +5,9 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_WIDGET_H_
+ #define CHROME_BROWSER_UI_VIEWS_FRAME_BROWSER_WIDGET_H_
+ 
++#include <memory>
++#include <vector>
++
+ #include "base/callback_list.h"
+ #include "base/memory/raw_ptr.h"
+ #include "build/build_config.h"
+@@ -23,6 +26,7 @@ class BrowserFrameView;
+ class BrowserRootView;
+ enum class BrowserThemeChangeType;
+ class BrowserView;
++class BrowserViewHost;
+ class BrowserNativeWidget;
+ class SystemMenuModelBuilder;
+ 
+@@ -78,6 +82,32 @@ class BrowserWidget : public views::Widg
+   // Returns the FrameView of this frame.
+   BrowserFrameView* GetFrameView() const;
+ 
++  // The BrowserView of the space that the window shows.
++  BrowserView* browser_view() const { return browser_view_; }
++
++  // The BrowserView of every space in the window.
++  std::vector<BrowserView*> GetBrowserViews() const;
++
++  // Adds the BrowserView of another space to the window, hidden. The space
++  // shows when its browser window is shown, see BrowserView::Show().
++  void AddBrowserView(std::unique_ptr<BrowserView> browser_view);
++
++  // Shows the space of `browser_view`.
++  void SetActiveBrowserView(BrowserView* browser_view);
++
++  // The BrowserView of the first space in the window. Its profile gives the
++  // window its theme, icon and taskbar identity, so that they stay the same
++  // whichever space the window shows.
++  BrowserView* window_browser_view() const { return window_browser_view_; }
++
++  // Closes the space of `browser_view`. The window stays open with the other
++  // spaces in it.
++  void CloseBrowserView(BrowserView* browser_view);
++
++  // Removes the BrowserView of a space whose browser is being destroyed, while
++  // other spaces still use the window.
++  void RemoveBrowserView(BrowserView* browser_view);
++
+   // Returns true when the window placement should be saved.
+   bool ShouldSaveWindowPlacement() const;
+ 
+@@ -179,9 +209,15 @@ class BrowserWidget : public views::Widg
+   // A pointer to our FrameView as a BrowserFrameView.
+   raw_ptr<BrowserFrameView> browser_frame_view_;
+ 
+-  // The BrowserView is our ClientView. This is a pointer to it.
++  // Our ClientView, which holds the BrowserView of every space.
++  raw_ptr<BrowserViewHost> browser_view_host_ = nullptr;
++
++  // The BrowserView of the space that the window shows.
+   raw_ptr<BrowserView> browser_view_;
+ 
++  // See window_browser_view().
++  raw_ptr<BrowserView> window_browser_view_;
++
+   std::unique_ptr<SystemMenuModelBuilder> menu_model_builder_;
+ 
+   // Used to show the system menu. Only used if
+--- a/chrome/browser/ui/views/frame/browser_frame_view.cc
++++ b/chrome/browser/ui/views/frame/browser_frame_view.cc
+@@ -159,6 +159,11 @@ BrowserView* BrowserFrameView::GetBrowse
+       static_cast<const BrowserView*>(browser_view_.view()));
+ }
+ 
++void BrowserFrameView::SetBrowserView(BrowserView* browser_view) {
++  browser_view_.SetView(browser_view);
++  InvalidateLayout();
++}
++
+ void BrowserFrameView::OnBrowserViewInitViewsComplete() {
+   UpdateMinimumSize();
+ }
+--- a/chrome/browser/ui/views/frame/browser_frame_view.h
++++ b/chrome/browser/ui/views/frame/browser_frame_view.h
+@@ -65,6 +65,9 @@ class BrowserFrameView : public views::F
+   // teardown should check for null.
+   BrowserView* GetBrowserView() const;
+ 
++  // Points the frame at the BrowserView of the space that the window shows.
++  void SetBrowserView(BrowserView* browser_view);
++
+   BrowserWidget* browser_widget() const { return browser_widget_; }
+ 
+   // Called after BrowserView has initialized its child views. This is a useful
+--- a/chrome/browser/ui/views/frame/layout/browser_view_layout_delegate_impl.cc
++++ b/chrome/browser/ui/views/frame/layout/browser_view_layout_delegate_impl.cc
+@@ -108,7 +108,10 @@ BrowserLayoutParams BrowserViewLayoutDel
+       // This can happen sometimes right after a browser is created.
+       return params;
+     }
+-    const gfx::Rect browser_bounds = browser_view_->bounds();
++    // The frame view and the BrowserView do not share a parent when the
++    // window hosts several spaces, see BrowserViewHost.
++    const gfx::Rect browser_bounds = views::View::ConvertRectToTarget(
++        browser_view_->parent(), frame, browser_view_->bounds());
+ #if BUILDFLAG(IS_CHROMEOS)
+     // Sometimes in kiosk mode the browser bounds briefly fail to line up with
+     // the client area. Rather than allowing this to crash in
