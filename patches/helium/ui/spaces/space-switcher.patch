@@ -87,3 +87,163 @@
    base::CallbackListSubscription collapsed_state_change_subscription_;
    base::CallbackListSubscription new_tab_button_pressed_subscription_;
  
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -208,10 +208,11 @@ VerticalTabStripRegionView::VerticalTabS
+       kExpandOnHoverShadowElevation, kExpandOnHoverShadowAlpha));
+   shadow_frame_->SetProperty(views::kViewIgnoredByLayoutKey, true);
+ 
+-  if (base::FeatureList::IsEnabled(features::kTabGroupsFocusing)) {
+-    focus_swipe_controller_ =
+-        std::make_unique<VerticalTabStripFocusSwipeController>(this);
+-  }
++  // A swipe also switches spaces, so the controller is needed without tab
++  // group focusing.
++  focus_swipe_controller_ =
++      std::make_unique<VerticalTabStripFocusSwipeController>(
++          this, browser_view->browser());
+ 
+   SetNotifyEnterExitOnChild(true);
+   UpdateInteriorMargin();
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.cc
+@@ -11,12 +11,24 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/ui_features.h"
++#include "chrome/browser/ui/views/frame/browser_spaces.h"
+ #include "chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h"
+ #include "ui/events/event.h"
+ 
++namespace {
++
++// When a swipe switches spaces, the rest of it goes to the tab strip of the
++// space that is shown, which has a controller of its own. The time of the last
++// event of such a swipe lets that controller carry on with the same swipe
++// rather than switch again.
++constinit base::TimeTicks g_last_space_swipe_event_time;
++
++}  // namespace
++
+ VerticalTabStripFocusSwipeController::VerticalTabStripFocusSwipeController(
+-    VerticalTabStripRegionView* region_view)
+-    : region_view_(region_view) {
++    VerticalTabStripRegionView* region_view,
++    BrowserWindowInterface* browser)
++    : region_view_(region_view), browser_(browser) {
+   CHECK(region_view_);
+   CHECK(region_view_->tab_strip_model());
+   region_view_->AddPreTargetHandler(this);
+@@ -28,9 +40,7 @@ VerticalTabStripFocusSwipeController::~V
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ void VerticalTabStripFocusSwipeController::OnMouseEvent(ui::MouseEvent* event) {
+-  if (!base::FeatureList::IsEnabled(features::kTabGroupsFocusing) ||
+-      region_view_->IsDragging() ||
+-      !region_view_->tab_strip_model()->GetFocusedGroup().has_value() ||
++  if (region_view_->IsDragging() || !HasSwipeTarget() ||
+       !event->IsMouseWheelEvent()) {
+     return;
+   }
+@@ -42,9 +52,7 @@ void VerticalTabStripFocusSwipeControlle
+ #elif BUILDFLAG(IS_MAC)
+ void VerticalTabStripFocusSwipeController::OnScrollEvent(
+     ui::ScrollEvent* event) {
+-  if (!base::FeatureList::IsEnabled(features::kTabGroupsFocusing) ||
+-      region_view_->IsDragging() ||
+-      !region_view_->tab_strip_model()->GetFocusedGroup().has_value()) {
++  if (region_view_->IsDragging() || !HasSwipeTarget()) {
+     ResetGesture();
+     return;
+   }
+@@ -102,6 +110,12 @@ void VerticalTabStripFocusSwipeControlle
+   }
+   last_event_time_ = now;
+ 
++  if (gesture_state_ == GestureState::kNone &&
++      now - g_last_space_swipe_event_time <= kGestureResetTimeout) {
++    gesture_state_ = GestureState::kHorizontalSwipe;
++    has_triggered_in_current_gesture_ = true;
++  }
++
+   // If we are already handling a vertical swipe, ignore everything.
+   if (gesture_state_ == GestureState::kVerticalPassthrough) {
+     return;
+@@ -138,7 +152,10 @@ void VerticalTabStripFocusSwipeControlle
+         forward = !forward;
+       }
+       has_triggered_in_current_gesture_ = true;
+-      RotateTabGroupFocus(forward);
++      Rotate(forward);
++    }
++    if (has_triggered_in_current_gesture_ && !IsFocusingTabGroup()) {
++      g_last_space_swipe_event_time = now;
+     }
+   }
+ }
+@@ -150,6 +167,25 @@ void VerticalTabStripFocusSwipeControlle
+   has_triggered_in_current_gesture_ = false;
+ }
+ 
+-void VerticalTabStripFocusSwipeController::RotateTabGroupFocus(bool forward) {
+-  region_view_->tab_strip_model()->RotateFocusedGroup(forward);
++bool VerticalTabStripFocusSwipeController::IsFocusingTabGroup() const {
++  return base::FeatureList::IsEnabled(features::kTabGroupsFocusing) &&
++         region_view_->tab_strip_model()->GetFocusedGroup().has_value();
++}
++
++bool VerticalTabStripFocusSwipeController::HasSwipeTarget() const {
++  return IsFocusingTabGroup() ||
++         spaces::GetSpaces(browser_).size() > 1;
++}
++
++void VerticalTabStripFocusSwipeController::Rotate(bool forward) {
++  if (IsFocusingTabGroup()) {
++    region_view_->tab_strip_model()->RotateFocusedGroup(forward);
++    return;
++  }
++
++  if (forward) {
++    spaces::SelectNextSpace(browser_);
++  } else {
++    spaces::SelectPreviousSpace(browser_);
++  }
+ }
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.h
+@@ -10,6 +10,7 @@
+ #include "build/build_config.h"
+ #include "ui/events/event_handler.h"
+ 
++class BrowserWindowInterface;
+ class VerticalTabStripRegionView;
+ 
+ // Handles two-finger swipe gestures across the vertical tab strip to cycle
+@@ -22,8 +23,8 @@ class VerticalTabStripFocusSwipeControll
+   static constexpr base::TimeDelta kGestureResetTimeout =
+       base::Milliseconds(300);
+ 
+-  explicit VerticalTabStripFocusSwipeController(
+-      VerticalTabStripRegionView* region_view);
++  VerticalTabStripFocusSwipeController(VerticalTabStripRegionView* region_view,
++                                       BrowserWindowInterface* browser);
+   VerticalTabStripFocusSwipeController(
+       const VerticalTabStripFocusSwipeController&) = delete;
+   VerticalTabStripFocusSwipeController& operator=(
+@@ -50,9 +51,15 @@ class VerticalTabStripFocusSwipeControll
+ 
+   void ProcessSwipeOffset(float x_offset, float y_offset, ui::Event* event);
+   void ResetGesture();
+-  void RotateTabGroupFocus(bool forward);
++  // Whether a tab group is focused, which a swipe rotates.
++  bool IsFocusingTabGroup() const;
++  // Whether a swipe has something to rotate: the focused tab group, or else
++  // the spaces of the window.
++  bool HasSwipeTarget() const;
++  void Rotate(bool forward);
+ 
+   const raw_ptr<VerticalTabStripRegionView> region_view_;
++  const raw_ptr<BrowserWindowInterface> browser_;
+ 
+   GestureState gesture_state_ = GestureState::kNone;
+   float cumulative_x_ = 0.0f;
