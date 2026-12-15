@@ -1,0 +1,302 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -12335,6 +12335,15 @@ Check your passwords anytime in <ph name
+       <message name="IDS_SAVED_TAB_GROUPS_MENU" desc="The title of the 'Tab groups' menu in the App Menu.">
+         Tab groups
+       </message>
++      <message name="IDS_SPACE_COLOR_TITLE" desc="The title of a bubble in which the user picks the color of a space, a set of tabs that shares the window with other spaces.">
++        Space color
++      </message>
++      <message name="IDS_SPACE_COLOR_DEFAULT" desc="The accessible name and tooltip of a swatch that gives a space no color of its own, so that it keeps the theme of its profile.">
++        Default
++      </message>
++      <message name="IDS_SPACE_COLOR_CUSTOM" desc="The accessible name of a slider on which the user picks any hue as the color of a space.">
++        Custom color
++      </message>
+       <if expr="not use_titlecase">
+         <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
+           {NUM_TABS, plural, =1 {1 tab} other {# tabs}}
+@@ -12360,6 +12369,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NAME_SPACE" desc="The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
+           Name space...
+         </message>
++        <message name="IDS_CHANGE_SPACE_COLOR" desc="The label of a context menu item for picking the color of a space, a set of tabs that shares the window with other spaces.">
++          Change color...
++        </message>
+       </if>
+       <if expr="use_titlecase">
+         <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="In Title Case: Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
+@@ -12386,6 +12398,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NAME_SPACE" desc="In Title Case: The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
+           Name Space...
+         </message>
++        <message name="IDS_CHANGE_SPACE_COLOR" desc="In Title Case: The label of a context menu item for picking the color of a space, a set of tabs that shares the window with other spaces.">
++          Change Color...
++        </message>
+       </if>
+ 
+         <message name="IDS_SAVED_TAB_GROUPS_V2_INTRO_IPH_APP_MENU_SYNCED_BODY" desc="The text of an IPH that shows up when the browser is started with tab groups defaulted to saved, sync is on, and there is no bookmarks bar.">
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -157,6 +157,7 @@ source_set("impl") {
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/browser_window:create_browser_window",
+       "//chrome/browser/ui/spaces:space_group",
++      "//chrome/browser/ui/spaces:space_theme",
+       "//chrome/browser/ui/startup",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/tabs/saved_tab_groups",
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -83,6 +83,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
+ #include "chrome/browser/ui/spaces/space_group.h"
++#include "chrome/browser/ui/spaces/space_theme.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
+@@ -933,6 +934,11 @@ class SessionRestoreImpl : public Browse
+         last_normal_browser = browser;
+         WindowMetadataController::From(browser)->SetWindowUserTitle(
+             window->user_title);
++        if (const auto iterator =
++                window->extra_data.find(SpaceTheme::kSessionKey);
++            iterator != window->extra_data.end()) {
++          SpaceTheme::From(browser)->RestoreFromSessionValue(iterator->second);
++        }
+       }
+ 
+       // 3. Track TYPE_APP browsers.
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -5,6 +5,7 @@
+ #include "chrome/browser/sessions/session_service.h"
+ 
+ #include "chrome/browser/ui/spaces/space_group.h"
++#include "chrome/browser/ui/spaces/space_theme.h"
+ 
+ #include <stddef.h>
+ 
+@@ -433,6 +434,12 @@ void SessionService::WindowOpened(Browse
+     AddWindowExtraData(browser->GetSessionID(), SpaceGroup::kSessionKey,
+                        space_group->id());
+   }
++  if (const std::string space_theme =
++          SpaceTheme::From(browser)->ToSessionValue();
++      !space_theme.empty()) {
++    AddWindowExtraData(browser->GetSessionID(), SpaceTheme::kSessionKey,
++                       space_theme);
++  }
+ 
+   // Save a browser workspace after window is created in `Browser()`.
+   // Bento desks restore feature in ash requires this line to restore correctly
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -39,6 +39,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
+ #include "chrome/browser/ui/spaces/space_group.h"
++#include "chrome/browser/ui/spaces/space_theme.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
+@@ -796,6 +797,15 @@ void SessionServiceBase::BuildCommandsFo
+                                                   space_group->id()));
+   }
+ 
++  if (const std::string space_theme =
++          SpaceTheme::From(browser)->ToSessionValue();
++      !space_theme.empty()) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddWindowExtraDataCommand(browser->GetSessionID(),
++                                                  SpaceTheme::kSessionKey,
++                                                  space_theme));
++  }
++
+   if (const auto* const controller =
+           tabs::VerticalTabStripStateController::From(browser)) {
+     command_storage_manager()->AppendRebuildCommand(
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -859,6 +859,7 @@ source_set("browser_view") {
+     "//chrome/browser/ui/side_panel:side_panel_views_dependent",
+     "//chrome/browser/ui/signin",
+     "//chrome/browser/ui/spaces:space_group",
++    "//chrome/browser/ui/spaces:space_theme",
+     "//chrome/browser/ui/tabs",
+     "//chrome/browser/ui/tabs:features",
+     "//chrome/browser/ui/tabs:tab_enums",
+@@ -1362,6 +1363,7 @@ source_set("browser_window_factory") {
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/fullscreen",
+     "//chrome/browser/ui/spaces:space_group",
++    "//chrome/browser/ui/spaces:space_theme",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/webui_browser",
+     "//chrome/browser/ui/webui_browser:headers",
+@@ -3376,6 +3378,7 @@ source_set("browser_widget_impl") {
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/immersive:immersive_mode_controller",
+     "//chrome/browser/ui/sessions",
++    "//chrome/browser/ui/spaces:space_theme",
+     "//chrome/browser/ui/views/helium:native_frame_materials",
+     "//chrome/browser/ui/web_applications",
+     "//chrome/common:constants",
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -409,6 +409,7 @@
+ #else
+ #include "chrome/browser/ui/signin/signin_view_controller.h"
+ #include "chrome/browser/ui/spaces/space_group.h"
++#include "chrome/browser/ui/spaces/space_theme.h"
+ #include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -1034,6 +1035,11 @@ BrowserView::BrowserView(BrowserWindowIn
+       browser_(browser),
+       zen_top_chrome_animation_(this),
+       zen_side_chrome_animation_(this) {
++  space_theme_ = std::make_unique<SpaceTheme>(*browser_);
++  space_theme_subscription_ = space_theme_->RegisterChangedCallback(
++      base::BindRepeating(&BrowserView::OnSpaceThemeChanged,
++                          base::Unretained(this)));
++
+   if (auto* manager = InitialWebUIWindowMetricsManager::From(browser_.get())) {
+     manager->OnBrowserWindowCreated();
+   }
+@@ -7184,6 +7190,12 @@ bool BrowserView::IsActiveInBrowserWidge
+   return browser_widget_->browser_view() == this;
+ }
+ 
++void BrowserView::OnSpaceThemeChanged() {
++  if (browser_widget_ && IsActiveInBrowserWidget()) {
++    browser_widget_->ThemeChanged();
++  }
++}
++
+ void BrowserView::ActiveInBrowserWidgetChanged() {
+   if (IsActiveInBrowserWidget()) {
+     SetNativeWindowProperties();
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -99,6 +99,7 @@ class MultiContentsView;
+ class OrganizerTrayView;
+ class ScrimView;
+ class SpaceGroup;
++class SpaceTheme;
+ class SidePanel;
+ class SidePanelAnimationContentView;
+ class TabCyclingEventHandler;
+@@ -201,6 +202,10 @@ class BrowserView : public BrowserWindow
+   // Whether the window shows this view, rather than the view of another space.
+   bool IsActiveInBrowserWidget() const;
+ 
++  // Themes the window again after the theme of the space changed, if the
++  // window shows this view.
++  void OnSpaceThemeChanged();
++
+   // Called by BrowserWidget when the window starts or stops showing this view.
+   void ActiveInBrowserWidgetChanged();
+ 
+@@ -1217,6 +1222,10 @@ class BrowserView : public BrowserWindow
+ 
+   std::unique_ptr<SpaceGroup> space_group_;
+ 
++  // The theme of the space, which the window takes while it shows this view.
++  std::unique_ptr<SpaceTheme> space_theme_;
++  base::CallbackListSubscription space_theme_subscription_;
++
+   // The owning BrowserWindowInterface object. `browser_` will outlive this.
+   const raw_ptr<BrowserWindowInterface> browser_;
+ 
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -23,6 +23,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window_state.h"
++#include "chrome/browser/ui/spaces/space_theme.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/immersive/immersive_mode_controller.h"
+ #include "chrome/browser/ui/sessions/session_service_browser_helper.h"
+@@ -295,6 +296,13 @@ void BrowserWidget::SetActiveBrowserView
+ 
+   previous_browser_view->ActiveInBrowserWidgetChanged();
+   browser_view->ActiveInBrowserWidgetChanged();
++
++  const SpaceTheme* const previous_theme =
++      SpaceTheme::From(previous_browser_view->browser());
++  const SpaceTheme* const theme = SpaceTheme::From(browser_view->browser());
++  if (previous_theme->hue() || theme->hue()) {
++    ThemeChanged();
++  }
+ }
+ 
+ void BrowserWidget::CloseBrowserView(BrowserView* browser_view) {
+@@ -610,6 +618,8 @@ ui::ColorProviderKey BrowserWidget::GetC
+ 
+   key = theme_service->GetColorProviderKey(key, profile);
+   key.custom_theme = GetCustomTheme();
++  // The window takes the theme of the space it shows, if it has one.
++  SpaceTheme::From(browser_view_->browser())->ApplyTo(key);
+ 
+   // Re-apply Widget overrides because GetColorProviderKey might have
+   // overwritten them.
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -7,7 +7,9 @@ import("//chrome/common/features.gni")
+ 
+ source_set("vertical") {
+   sources = [
++    "hue_slider.h",
+     "space_switcher.h",
++    "space_theme_bubble.h",
+     "top_container_button.h",
+     "vertical_new_tab_button.h",
+     "vertical_tab_strip_bottom_container.h",
+@@ -17,7 +19,10 @@ source_set("vertical") {
+     "vertical_tab_strip_top_container.h",
+   ]
+ 
+-  public_deps = [ "//chrome/browser/ui/views/tabs/common" ]
++  public_deps = [
++    "//chrome/browser/ui/spaces:space_theme",
++    "//chrome/browser/ui/views/tabs/common",
++  ]
+ 
+   deps = [
+     "//base",
+@@ -39,7 +44,9 @@ source_set("vertical") {
+ 
+ source_set("impl") {
+   sources = [
++    "hue_slider.cc",
+     "space_switcher.cc",
++    "space_theme_bubble.cc",
+     "top_container_button.cc",
+     "vertical_new_tab_button.cc",
+     "vertical_tab_strip_bottom_container.cc",
+@@ -50,12 +57,13 @@ source_set("impl") {
+   ]
+ 
+   deps = [
+-    "//chrome/app:command_ids",
+     "//chrome/app:generated_resources_grit",
+     "//chrome/browser:primitives",
+     "//chrome/browser/glic",
+     "//chrome/browser/glic/browser_ui:glow",
+     "//chrome/browser/glic/browser_ui:glow_controller",
++    "//chrome/browser/profiles:profile",
++    "//chrome/browser/sessions",
+     "//chrome/browser/themes",
+     "//chrome/browser/ui:browser_commands",
+     "//chrome/browser/ui:browser_element_identifiers",
+@@ -85,6 +93,7 @@ source_set("impl") {
+     "//chrome/browser/ui/window_metadata",
+     "//components/contextual_tasks/public:feature_list",
+     "//components/performance_manager",
++    "//components/strings",
+     "//components/tab_groups",
+     "//components/tabs:impl",
+     "//content/public/browser",

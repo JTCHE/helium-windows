@@ -11,3 +11,4 @@ helium/ui/spaces/session-restore.patch
 helium/ui/spaces/space-switcher.patch
 helium/ui/spaces/startup-in-one-window.patch
 helium/ui/spaces/space-names.patch
+helium/ui/spaces/space-themes.patch
