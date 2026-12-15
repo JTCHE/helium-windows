@@ -1,0 +1,349 @@
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -156,6 +156,7 @@ source_set("impl") {
+       "//chrome/browser/ui:session_crashed_bubble",
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/browser_window:create_browser_window",
++      "//chrome/browser/ui/spaces:space_group",
+       "//chrome/browser/ui/startup",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/tabs/saved_tab_groups",
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -82,6 +82,7 @@
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
+ #include "chrome/browser/ui/tabs/tab_strip_user_gesture_details.h"
++#include "chrome/browser/ui/spaces/space_group.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/waap/window_creation.h"
+@@ -151,6 +152,13 @@ using RestoredTab = SessionRestoreDelega
+ 
+ namespace {
+ 
++// The space group saved with a window, or empty if it has none.
++std::string SavedSpaceGroup(
++    const std::map<std::string, std::string>& extra_data) {
++  const auto iterator = extra_data.find(SpaceGroup::kSessionKey);
++  return iterator == extra_data.end() ? std::string() : iterator->second;
++}
++
+ bool HasSingleNewTabPage(BrowserWindowInterface* browser) {
+   if (!browser || !browser->GetTabStripModel() ||
+       browser->GetTabStripModel()->count() != 1) {
+@@ -884,6 +892,7 @@ class SessionRestoreImpl : public Browse
+           ShouldRestoreToExistingBrowser()) {
+         // The first set of tabs is added to the existing browser.
+         browser = browser_;
++        reused_space_group_ = SavedSpaceGroup(window->extra_data);
+       } else {
+ #if BUILDFLAG(IS_CHROMEOS)
+         ash::BootTimesRecorder::Get()->AddLoginTimeMarker(
+@@ -1439,6 +1448,14 @@ class SessionRestoreImpl : public Browse
+       }
+     }
+ 
++    // The other spaces of the existing browser join its window, which has a
++    // space group of its own.
++    params.space_group = SavedSpaceGroup(extra_data);
++    if (!params.space_group.empty() &&
++        params.space_group == reused_space_group_) {
++      params.space_window_browser = browser_.get();
++    }
++
+     BrowserWindowInterface* browser_window =
+         waap::CreateBrowserWindowAndRecordCreationSource(
+             std::move(params), waap::NewWindowCreationSource::kSessionRestore);
+@@ -1560,6 +1577,9 @@ class SessionRestoreImpl : public Browse
+   // The first browser to restore to, may be null.
+   raw_ptr<BrowserWindowInterface, DanglingUntriaged> browser_;
+ 
++  // The space group saved with the window that `browser_` restored.
++  std::string reused_space_group_;
++
+   // Whether or not restore is synchronous.
+   const bool synchronous_;
+ 
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/sessions/session_service.h"
+ 
++#include "chrome/browser/ui/spaces/space_group.h"
++
+ #include <stddef.h>
+ 
+ #include <memory>
+@@ -427,6 +429,10 @@ void SessionService::WindowOpened(Browse
+                    BrowserInitState::From(browser)->create_params().app_name);
+   SetWindowUserTitle(browser->GetSessionID(),
+                      WindowMetadataController::From(browser)->user_title());
++  if (const SpaceGroup* const space_group = SpaceGroup::From(browser)) {
++    AddWindowExtraData(browser->GetSessionID(), SpaceGroup::kSessionKey,
++                       space_group->id());
++  }
+ 
+   // Save a browser workspace after window is created in `Browser()`.
+   // Bento desks restore feature in ash requires this line to restore correctly
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -38,6 +38,7 @@
+ #include "chrome/browser/ui/tabs/tab_group_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model_selection_state.h"
++#include "chrome/browser/ui/spaces/space_group.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/ui_features.h"
+ #include "chrome/browser/ui/window_feature_controller/window_feature_controller.h"
+@@ -788,6 +789,13 @@ void SessionServiceBase::BuildCommandsFo
+     }
+   }
+ 
++  if (const SpaceGroup* const space_group = SpaceGroup::From(browser)) {
++    command_storage_manager()->AppendRebuildCommand(
++        sessions::CreateAddWindowExtraDataCommand(browser->GetSessionID(),
++                                                  SpaceGroup::kSessionKey,
++                                                  space_group->id()));
++  }
++
+   if (const auto* const controller =
+           tabs::VerticalTabStripStateController::From(browser)) {
+     command_storage_manager()->AppendRebuildCommand(
+--- a/chrome/browser/ui/browser_window/public/create_browser_window.h
++++ b/chrome/browser/ui/browser_window/public/create_browser_window.h
+@@ -183,6 +183,10 @@ struct BrowserWindowCreateParams {
+   // a browser that gets a window of its own.
+   raw_ptr<BrowserWindowInterface> space_window_browser = nullptr;
+ 
++  // The space group that a restored browser was saved with, see SpaceGroup.
++  // The browser joins the window of its group, if one is open.
++  std::string space_group;
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // If set, the browser should be created on the display given by
+   // `display_id`.
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -559,6 +559,7 @@ source_set("vertical_tab_strip_region_vi
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/browser/ui:layout_constants",
+     "//chrome/browser/ui:ui_features",
++    "//chrome/browser/ui:view_ids",
+     "//chrome/browser/ui/actions:actions_headers",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/color:color_headers",
+@@ -568,7 +569,6 @@ source_set("vertical_tab_strip_region_vi
+     "//chrome/browser/ui/views/tabs/common:impl",
+     "//chrome/browser/ui/views/tabs/organizer",
+     "//chrome/browser/ui/web_applications",
+-    "//chrome/browser/ui:view_ids",
+     "//ui/base/dragdrop:types",
+     "//ui/compositor",
+     "//ui/display",
+@@ -858,6 +858,7 @@ source_set("browser_view") {
+     "//chrome/browser/ui/side_panel",
+     "//chrome/browser/ui/side_panel:side_panel_views_dependent",
+     "//chrome/browser/ui/signin",
++    "//chrome/browser/ui/spaces:space_group",
+     "//chrome/browser/ui/tabs",
+     "//chrome/browser/ui/tabs:features",
+     "//chrome/browser/ui/tabs:tab_enums",
+@@ -1212,11 +1213,11 @@ source_set("custom_corners_background_im
+     "//base",
+     "//base:i18n",
+     "//build:buildflag_header_h",
+-    "//chrome/browser/ui/views/helium:native_frame_materials",
+     "//chrome/browser/ui:layout_constants",
+     "//chrome/browser/ui/color:color_headers",
+     "//chrome/browser/ui/color:mixers",
+     "//chrome/browser/ui/views/frame:browser_view_header",
++    "//chrome/browser/ui/views/helium:native_frame_materials",
+     "//skia",
+     "//ui/base",
+     "//ui/color:color_headers",
+@@ -1358,7 +1359,9 @@ source_set("browser_window_factory") {
+     "//build:buildflag_header_h",
+     "//chrome/browser/ui:browser_init_state",
+     "//chrome/browser/ui:browser_window_deleter",
++    "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/fullscreen",
++    "//chrome/browser/ui/spaces:space_group",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/webui_browser",
+     "//chrome/browser/ui/webui_browser:headers",
+@@ -1976,8 +1979,6 @@ if (is_mac) {
+       "//chrome/browser/picture_in_picture",
+       "//chrome/browser/profiles:profile",
+       "//chrome/browser/themes",
+-      "//chrome/browser/ui/views/helium:fullscreen_window_controls_mac",
+-      "//chrome/browser/ui/views/helium:native_frame_materials",
+       "//chrome/browser/ui:fullscreen_util_mac",
+       "//chrome/browser/ui:layout_constants",
+       "//chrome/browser/ui:view_ids",
+@@ -1989,6 +1990,8 @@ if (is_mac) {
+       "//chrome/browser/ui/immersive:immersive_mode_controller",
+       "//chrome/browser/ui/tabs",
+       "//chrome/browser/ui/views/bookmarks",
++      "//chrome/browser/ui/views/helium:fullscreen_window_controls_mac",
++      "//chrome/browser/ui/views/helium:native_frame_materials",
+       "//chrome/browser/ui/views/tabs:tab_strip",
+       "//chrome/browser/ui/views/toolbar",
+       "//chrome/browser/ui/views/web_apps/frame_toolbar:web_app_frame_toolbar_utils",
+@@ -2031,7 +2034,6 @@ if (is_mac) {
+       "//base:i18n",
+       "//chrome/app:command_ids",
+       "//chrome/app:generated_resources",
+-      "//chrome/browser/ui/views/helium:native_frame_materials",
+       "//chrome/browser:app_controller_mac",
+       "//chrome/browser:global_keyboard_shortcuts_mac",
+       "//chrome/browser/apps/app_shim",
+@@ -2050,6 +2052,7 @@ if (is_mac) {
+       "//chrome/browser/ui/omnibox",
+       "//chrome/browser/ui/tabs:tab_strip",
+       "//chrome/browser/ui/views/frame:browser_view_header",
++      "//chrome/browser/ui/views/helium:native_frame_materials",
+       "//chrome/browser/ui/views/web_apps/frame_toolbar:web_app_frame_toolbar_utils",
+       "//chrome/browser/ui/web_applications",
+       "//chrome/common:constants",
+@@ -3363,7 +3366,6 @@ source_set("browser_widget_impl") {
+     "//chrome/browser/app_mode",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/themes",
+-    "//chrome/browser/ui/views/helium:native_frame_materials",
+     "//chrome/browser/ui:browser_init_state",
+     "//chrome/browser/ui:browser_manager_service",
+     "//chrome/browser/ui:browser_window_state",
+@@ -3371,6 +3373,7 @@ source_set("browser_widget_impl") {
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/immersive:immersive_mode_controller",
+     "//chrome/browser/ui/sessions",
++    "//chrome/browser/ui/views/helium:native_frame_materials",
+     "//chrome/browser/ui/web_applications",
+     "//chrome/common:constants",
+     "//content/public/browser",
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -408,6 +408,7 @@
+ #include "ui/compositor/compositor_metrics_tracker.h"
+ #else
+ #include "chrome/browser/ui/signin/signin_view_controller.h"
++#include "chrome/browser/ui/spaces/space_group.h"
+ #include "chrome/browser/ui/views/download/bubble/download_toolbar_ui_controller.h"
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+@@ -7175,6 +7176,10 @@ void BrowserView::SetNativeWindowPropert
+                                        browser_->GetProfile());
+ }
+ 
++void BrowserView::SetSpaceGroup(std::unique_ptr<SpaceGroup> space_group) {
++  space_group_ = std::move(space_group);
++}
++
+ bool BrowserView::IsActiveInBrowserWidget() const {
+   return browser_widget_->browser_view() == this;
+ }
+--- a/chrome/browser/ui/views/frame/browser_view.h
++++ b/chrome/browser/ui/views/frame/browser_view.h
+@@ -98,6 +98,7 @@ class LocationBarView;
+ class MultiContentsView;
+ class OrganizerTrayView;
+ class ScrimView;
++class SpaceGroup;
+ class SidePanel;
+ class SidePanelAnimationContentView;
+ class TabCyclingEventHandler;
+@@ -194,6 +195,9 @@ class BrowserView : public BrowserWindow
+   }
+   BrowserWidget* browser_widget() const { return browser_widget_.get(); }
+ 
++  // Sets the space group of the browser, see SpaceGroup.
++  void SetSpaceGroup(std::unique_ptr<SpaceGroup> space_group);
++
+   // Whether the window shows this view, rather than the view of another space.
+   bool IsActiveInBrowserWidget() const;
+ 
+@@ -1211,6 +1215,8 @@ class BrowserView : public BrowserWindow
+   // several spaces, and one of them owns it.
+   std::unique_ptr<BrowserWidget> owned_browser_widget_;
+ 
++  std::unique_ptr<SpaceGroup> space_group_;
++
+   // The owning BrowserWindowInterface object. `browser_` will outlive this.
+   const raw_ptr<BrowserWindowInterface> browser_;
+ 
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -3,11 +3,14 @@
+ // found in the LICENSE file.
+ 
+ #include <memory>
++#include <string>
+ 
+ #include "build/build_config.h"
+ #include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window_deleter.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
++#include "chrome/browser/ui/spaces/space_group.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/browser_widget.h"
+@@ -28,6 +31,24 @@
+ #include "chromeos/components/kiosk/kiosk_utils.h"
+ #endif
+ 
++namespace {
++
++// The browser whose window shows the spaces of `space_group`, if one is open.
++BrowserWindowInterface* FindSpaceGroupBrowser(const std::string& space_group) {
++  if (space_group.empty()) {
++    return nullptr;
++  }
++  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
++    const SpaceGroup* const group = SpaceGroup::From(browser);
++    if (group && group->id() == space_group) {
++      return browser;
++    }
++  }
++  return nullptr;
++}
++
++}  // namespace
++
+ // static
+ std::unique_ptr<BrowserWindow, BrowserWindowDeleter>
+ BrowserWindow::CreateBrowserWindow(BrowserWindowInterface* browser,
+@@ -47,11 +68,17 @@ BrowserWindow::CreateBrowserWindow(Brows
+   aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
+ #endif
+   // A space joins the window of another browser.
+-  if (BrowserWindowInterface* const space_window_browser =
+-          BrowserInitState::From(browser)
+-              ->create_params()
+-              .space_window_browser) {
++  const BrowserWindowCreateParams& create_params =
++      BrowserInitState::From(browser)->create_params();
++  BrowserWindowInterface* space_window_browser =
++      create_params.space_window_browser;
++  if (!space_window_browser) {
++    space_window_browser = FindSpaceGroupBrowser(create_params.space_group);
++  }
++  if (space_window_browser) {
+     auto space_view = std::make_unique<BrowserView>(browser);
++    space_view->SetSpaceGroup(std::make_unique<SpaceGroup>(
++        *browser, SpaceGroup::From(space_window_browser)->id()));
+     BrowserView* const space_view_ptr = space_view.get();
+     BrowserView::GetBrowserViewForBrowser(space_window_browser)
+         ->browser_widget()
+@@ -68,6 +95,9 @@ BrowserWindow::CreateBrowserWindow(Brows
+ #else
+   view = new BrowserView(browser);
+ #endif
++  view->SetSpaceGroup(std::make_unique<SpaceGroup>(
++      *browser, create_params.space_group.empty() ? SpaceGroup::NewId()
++                                                  : create_params.space_group));
+   auto browser_widget = std::make_unique<BrowserWidget>(view);
+   view->set_browser_widget(std::move(browser_widget));
+   if (in_tab_dragging) {

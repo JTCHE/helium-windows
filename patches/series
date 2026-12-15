@@ -7,3 +7,4 @@ helium/windows/updater/winsparkle-no-autolink.patch
 helium/ui/spaces/window-host.patch
 helium/ui/spaces/commands.patch
 helium/ui/spaces/startup-without-profile-picker.patch
+helium/ui/spaces/session-restore.patch
