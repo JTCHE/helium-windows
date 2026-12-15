@@ -1,22 +1,19 @@
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -12335,6 +12335,15 @@ Check your passwords anytime in <ph name
+@@ -12335,6 +12335,12 @@ Check your passwords anytime in <ph name
        <message name="IDS_SAVED_TAB_GROUPS_MENU" desc="The title of the 'Tab groups' menu in the App Menu.">
          Tab groups
        </message>
 +      <message name="IDS_SPACE_COLOR_TITLE" desc="The title of a bubble in which the user picks the color of a space, a set of tabs that shares the window with other spaces.">
 +        Space color
 +      </message>
-+      <message name="IDS_SPACE_COLOR_DEFAULT" desc="The accessible name and tooltip of a swatch that gives a space no color of its own, so that it keeps the theme of its profile.">
++      <message name="IDS_SPACE_COLOR_DEFAULT" desc="The label of a button that gives a space no color of its own, so that it keeps the theme of its profile.">
 +        Default
-+      </message>
-+      <message name="IDS_SPACE_COLOR_CUSTOM" desc="The accessible name of a slider on which the user picks any hue, or none, as the color of a space.">
-+        Custom color
 +      </message>
        <if expr="not use_titlecase">
          <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
            {NUM_TABS, plural, =1 {1 tab} other {# tabs}}
-@@ -12360,6 +12369,9 @@ Check your passwords anytime in <ph name
+@@ -12360,6 +12366,9 @@ Check your passwords anytime in <ph name
          <message name="IDS_NAME_SPACE" desc="The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
            Name space...
          </message>
@@ -26,7 +23,7 @@
        </if>
        <if expr="use_titlecase">
          <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="In Title Case: Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
-@@ -12386,6 +12398,9 @@ Check your passwords anytime in <ph name
+@@ -12386,6 +12395,9 @@ Check your passwords anytime in <ph name
          <message name="IDS_NAME_SPACE" desc="In Title Case: The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
            Name Space...
          </message>
@@ -228,7 +225,7 @@
 +  const SpaceTheme* const previous_theme =
 +      SpaceTheme::From(previous_browser_view->browser());
 +  const SpaceTheme* const theme = SpaceTheme::From(browser_view->browser());
-+  if (previous_theme->hue() || theme->hue()) {
++  if (previous_theme->color() || theme->color()) {
 +    ThemeChanged();
 +  }
  }
@@ -249,7 +246,7 @@
  
  source_set("vertical") {
    sources = [
-+    "hue_slider.h",
++    "space_color_grid.h",
      "space_switcher.h",
 +    "space_theme_bubble.h",
      "top_container_button.h",
@@ -271,7 +268,7 @@
  
  source_set("impl") {
    sources = [
-+    "hue_slider.cc",
++    "space_color_grid.cc",
      "space_switcher.cc",
 +    "space_theme_bubble.cc",
      "top_container_button.cc",
@@ -292,11 +289,33 @@
      "//chrome/browser/themes",
      "//chrome/browser/ui:browser_commands",
      "//chrome/browser/ui:browser_element_identifiers",
-@@ -85,6 +93,7 @@ source_set("impl") {
-     "//chrome/browser/ui/window_metadata",
-     "//components/contextual_tasks/public:feature_list",
-     "//components/performance_manager",
-+    "//components/strings",
-     "//components/tab_groups",
-     "//components/tabs:impl",
-     "//content/public/browser",
+--- a/ui/color/color_provider_key.h
++++ b/ui/color/color_provider_key.h
+@@ -75,6 +75,9 @@ struct COMPONENT_EXPORT(COLOR_PROVIDER_K
+     kNeutral,
+     kVibrant,
+     kExpressive,
++    // Keeps the chroma of the seed color, so the seed sets how vivid the
++    // palette is.
++    kFidelity,
+   };
+   // The source of the color used to generate the material color palette.
+   enum class UserColorSource {
+--- a/ui/color/dynamic_color/palette_factory.cc
++++ b/ui/color/dynamic_color/palette_factory.cc
+@@ -238,6 +238,15 @@ std::unique_ptr<Palette> GeneratePalette
+                 Chroma(12.0)};
+       break;
+     }
++    case SchemeVariant::kFidelity: {
++      // The chromas of the fidelity scheme of the Material color utilities.
++      const double chroma = Hct(seed_color).get_chroma();
++      const double secondary_chroma = std::max(chroma - 32.0, chroma * 0.5);
++      config = {Chroma(chroma), Chroma(secondary_chroma),
++                Transform{60.0, secondary_chroma}, Chroma(chroma / 8.0),
++                Chroma(chroma / 8.0 + 4.0)};
++      break;
++    }
+   }
+ 
+   return FromConfig(seed_color, config);
