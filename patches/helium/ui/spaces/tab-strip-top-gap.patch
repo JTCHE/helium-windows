@@ -1,0 +1,14 @@
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -921,6 +921,11 @@ void VerticalTabStripRegionView::UpdateI
+         GetLayoutConstant(LayoutConstant::kVerticalTabCornerRadius) * ratio);
+   }
+ 
++  // The first tab keeps the same gap to the toolbar above it as to the side
++  // of the window, so it never touches the toolbar.
++  top_padding = std::max(
++      top_padding,
++      GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding));
+   interior_margin_ = gfx::Insets::TLBR(top_padding, 0, padding, 0);
+   InvalidateLayout();
+ }
