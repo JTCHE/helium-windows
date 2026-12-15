@@ -17,3 +17,4 @@ helium/ui/spaces/shared-pinned-tabs.patch
 helium/ui/spaces/close-space.patch
 helium/ui/spaces/spaces-stand-for-profiles.patch
 helium/ui/spaces/tab-strip-top-gap.patch
+helium/ui/spaces/space-bar-polish.patch

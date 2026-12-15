@@ -1,0 +1,148 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -12338,8 +12338,11 @@ Check your passwords anytime in <ph name
+       <message name="IDS_SPACE_COLOR_TITLE" desc="The title of a bubble in which the user picks the color of a space, a set of tabs that shares the window with other spaces.">
+         Space color
+       </message>
+-      <message name="IDS_SPACE_COLOR_DEFAULT" desc="The label of a button that gives a space no color of its own, so that it keeps the theme of its profile.">
+-        Default
++      <message name="IDS_SPACE_COLOR_DEFAULT" desc="The label of a button that makes a space gray instead of colored.">
++        Neutral
++      </message>
++      <message name="IDS_SPACE_PROFILE" desc="The label of a context menu item that opens a list of profiles, to pick the profile of a space, a set of tabs that shares the window with other spaces.">
++        Profile
+       </message>
+       <if expr="not use_titlecase">
+         <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -1457,6 +1457,10 @@ class SessionRestoreImpl : public Browse
+     // The other spaces of the existing browser join its window, which has a
+     // space group of its own.
+     params.space_group = SavedSpaceGroup(extra_data);
++    if (const auto order = extra_data.find(SpaceGroup::kOrderSessionKey);
++        order != extra_data.end()) {
++      base::StringToInt(order->second, &params.space_order);
++    }
+     if (!params.space_group.empty() &&
+         params.space_group == reused_space_group_) {
+       params.space_window_browser = browser_.get();
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -795,6 +795,12 @@ void SessionServiceBase::BuildCommandsFo
+         sessions::CreateAddWindowExtraDataCommand(browser->GetSessionID(),
+                                                   SpaceGroup::kSessionKey,
+                                                   space_group->id()));
++    if (space_group->order() >= 0) {
++      command_storage_manager()->AppendRebuildCommand(
++          sessions::CreateAddWindowExtraDataCommand(
++              browser->GetSessionID(), SpaceGroup::kOrderSessionKey,
++              base::NumberToString(space_group->order())));
++    }
+   }
+ 
+   if (const std::string space_theme =
+--- a/chrome/browser/ui/browser_window/public/create_browser_window.h
++++ b/chrome/browser/ui/browser_window/public/create_browser_window.h
+@@ -187,6 +187,10 @@ struct BrowserWindowCreateParams {
+   // The browser joins the window of its group, if one is open.
+   std::string space_group;
+ 
++  // The place of a restored space among the spaces of its window, or -1 if it
++  // was saved without one, see SpaceGroup::order().
++  int space_order = -1;
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // If set, the browser should be created on the display given by
+   // `display_id`.
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -406,6 +406,10 @@ void BrowserWidget::CloseBrowserView(Bro
+   DestroyClosingBrowser(browser_view->browser());
+ }
+ 
++void BrowserWidget::MoveBrowserView(BrowserView* browser_view, size_t index) {
++  browser_view_host_->ReorderChildView(browser_view, index);
++}
++
+ void BrowserWidget::RemoveBrowserView(BrowserView* browser_view) {
+   const std::vector<BrowserView*> browser_views = GetBrowserViews();
+   CHECK_GT(browser_views.size(), 1u);
+--- a/chrome/browser/ui/views/frame/browser_widget.h
++++ b/chrome/browser/ui/views/frame/browser_widget.h
+@@ -108,6 +108,9 @@ class BrowserWidget : public views::Widg
+   // other spaces still use the window.
+   void RemoveBrowserView(BrowserView* browser_view);
+ 
++  // Moves `browser_view` to `index` among the hosted BrowserViews.
++  void MoveBrowserView(BrowserView* browser_view, size_t index);
++
+   // Returns true when the window placement should be saved.
+   bool ShouldSaveWindowPlacement() const;
+ 
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -2,6 +2,7 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <limits>
+ #include <memory>
+ #include <string>
+ 
+@@ -78,11 +79,26 @@ BrowserWindow::CreateBrowserWindow(Brows
+   if (space_window_browser) {
+     auto space_view = std::make_unique<BrowserView>(browser);
+     space_view->SetSpaceGroup(std::make_unique<SpaceGroup>(
+-        *browser, SpaceGroup::From(space_window_browser)->id()));
++        *browser, SpaceGroup::From(space_window_browser)->id(),
++        create_params.space_order));
+     BrowserView* const space_view_ptr = space_view.get();
+-    BrowserView::GetBrowserViewForBrowser(space_window_browser)
+-        ->browser_widget()
+-        ->AddBrowserView(std::move(space_view));
++    BrowserWidget* const browser_widget =
++        BrowserView::GetBrowserViewForBrowser(space_window_browser)
++            ->browser_widget();
++    // A restored space goes back to its place among the spaces restored
++    // before it, which are in order already.
++    const auto place = [](const BrowserWindowInterface* space) {
++      const int order = SpaceGroup::From(space)->order();
++      return order < 0 ? std::numeric_limits<int>::max() : order;
++    };
++    size_t index = 0;
++    for (BrowserView* other : browser_widget->GetBrowserViews()) {
++      if (place(other->browser()) <= place(browser)) {
++        ++index;
++      }
++    }
++    browser_widget->AddBrowserView(std::move(space_view));
++    browser_widget->MoveBrowserView(space_view_ptr, index);
+     return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
+         space_view_ptr);
+   }
+@@ -96,8 +112,10 @@ BrowserWindow::CreateBrowserWindow(Brows
+   view = new BrowserView(browser);
+ #endif
+   view->SetSpaceGroup(std::make_unique<SpaceGroup>(
+-      *browser, create_params.space_group.empty() ? SpaceGroup::NewId()
+-                                                  : create_params.space_group));
++      *browser,
++      create_params.space_group.empty() ? SpaceGroup::NewId()
++                                        : create_params.space_group,
++      create_params.space_order));
+   auto browser_widget = std::make_unique<BrowserWidget>(view);
+   view->set_browser_widget(std::move(browser_widget));
+   if (in_tab_dragging) {
+--- a/chrome/browser/ui/views/tabs/vertical/top_container_button.cc
++++ b/chrome/browser/ui/views/tabs/vertical/top_container_button.cc
+@@ -45,6 +45,9 @@ class TopContainerButtonActionViewInterf
+ TopContainerButton::TopContainerButton() {
+   SetBorder(views::CreateEmptyBorder(
+       gfx::Insets::VH(kButtonPadding, kButtonPadding)));
++  // An icon smaller than the button, such as a profile picture, stays in the
++  // middle of it.
++  SetHorizontalAlignment(gfx::ALIGN_CENTER);
+   views::FocusRing::Get(this)->SetColorId(kColorNewTabButtonFocusRing);
+   ConfigureInkDrop(this);
+   SetPaintToLayer();
