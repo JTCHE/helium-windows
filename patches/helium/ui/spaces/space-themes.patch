@@ -10,7 +10,7 @@
 +      <message name="IDS_SPACE_COLOR_DEFAULT" desc="The accessible name and tooltip of a swatch that gives a space no color of its own, so that it keeps the theme of its profile.">
 +        Default
 +      </message>
-+      <message name="IDS_SPACE_COLOR_CUSTOM" desc="The accessible name of a slider on which the user picks any hue as the color of a space.">
++      <message name="IDS_SPACE_COLOR_CUSTOM" desc="The accessible name of a slider on which the user picks any hue, or none, as the color of a space.">
 +        Custom color
 +      </message>
        <if expr="not use_titlecase">
