@@ -23,7 +23,17 @@
        </message>
        <if expr="not use_titlecase">
          <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
-@@ -12370,7 +12382,7 @@ Check your passwords anytime in <ph name
+@@ -12363,6 +12375,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NEW_SPACE" desc="The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
+           New space
+         </message>
++        <message name="IDS_MORE_SPACES" desc="The tooltip of a button that lists the spaces that do not fit in the space bar. A space is a set of tabs that shares the window with other spaces.">
++          More spaces
++        </message>
+         <message name="IDS_NAME_SPACE" desc="The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
+           Name space...
+         </message>
+@@ -12370,7 +12385,7 @@ Check your passwords anytime in <ph name
            Change color...
          </message>
          <message name="IDS_CLOSE_SPACE" desc="The label of a context menu item that closes a space and its tabs, a space being a set of tabs that shares the window with other spaces.">
@@ -32,7 +42,17 @@
          </message>
        </if>
        <if expr="use_titlecase">
-@@ -12402,7 +12414,7 @@ Check your passwords anytime in <ph name
+@@ -12395,6 +12410,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_NEW_SPACE" desc="In Title Case: The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
+           New Space
+         </message>
++        <message name="IDS_MORE_SPACES" desc="In Title Case: The tooltip of a button that lists the spaces that do not fit in the space bar. A space is a set of tabs that shares the window with other spaces.">
++          More Spaces
++        </message>
+         <message name="IDS_NAME_SPACE" desc="In Title Case: The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
+           Name Space...
+         </message>
+@@ -12402,7 +12420,7 @@ Check your passwords anytime in <ph name
            Change Color...
          </message>
          <message name="IDS_CLOSE_SPACE" desc="In Title Case: The label of a context menu item that closes a space and its tabs, a space being a set of tabs that shares the window with other spaces.">
@@ -435,15 +455,45 @@
  void BrowserView::ActiveInBrowserWidgetChanged() {
 --- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
 +++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
-@@ -54,6 +54,7 @@
+@@ -54,6 +54,9 @@
  #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
  #include "chrome/browser/ui/views/tabs/organizer/organizer_panel_view.h"
  #include "chrome/browser/ui/views/tabs/shared/drop_arrow.h"
 +#include "chrome/browser/ui/views/tabs/vertical/space_header_view.h"
++#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
++#include "chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h"
  #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h"
  #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.h"
  #include "chrome/browser/ui/web_applications/app_browser_controller.h"
-@@ -869,8 +870,16 @@ void VerticalTabStripRegionView::AddTabS
+@@ -157,9 +160,6 @@ VerticalTabStripRegionView::VerticalTabS
+   // --------------
+   // Views that go into the content area below
+ 
+-  const int region_horizontal_padding =
+-      GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+-
+   bottom_button_container_ = content_area_view_->AddChildView(
+       std::make_unique<VerticalTabStripBottomContainer>(
+           state_controller_, root_action_item, browser_view->browser(),
+@@ -172,8 +172,7 @@ VerticalTabStripRegionView::VerticalTabS
+                                views::MaximumFlexSizeRule::kUnbounded));
+   bottom_button_container_->SetProperty(
+       views::kMarginsKey,
+-      gfx::Insets::TLBR(kBottomContainerGap, region_horizontal_padding,
+-                        0, region_horizontal_padding));
++      gfx::Insets::TLBR(kBottomContainerGap, 0, 0, 0));
+ 
+   gemini_button_ =
+       content_area_view_->AddChildView(std::make_unique<views::View>());
+@@ -219,6 +218,7 @@ VerticalTabStripRegionView::VerticalTabS
+ }
+ 
+ VerticalTabStripRegionView::~VerticalTabStripRegionView() {
++  MoveLocationBarHome();
+   for (const auto& lock : hover_locks_) {
+     lock->ClearRegionViewOnDestruction();
+   }
+@@ -869,8 +869,19 @@ void VerticalTabStripRegionView::AddTabS
    std::optional<size_t> bottom_container_index =
        content_parent->GetIndexOf(bottom_button_container_);
    CHECK(bottom_container_index.has_value());
@@ -458,13 +508,123 @@
 +    // A right click on the empty sidebar opens the menu of the sidebar.
 +    tab_strip_view->set_context_menu_controller(header.get());
 +    tab_strip_view->SetSpaceHeader(std::move(header));
++    tab_strip_view->SetNewTabButton(
++        bottom_button_container_->CreateNewTabButton());
 +  }
++  UpdateLocationBarPlacement(target_collapse_state_.collapsed);
  
    // Pre-set the animation values to the appropriate state.
    auto* const animation_controller =
+@@ -896,6 +907,7 @@ void VerticalTabStripRegionView::AddTabS
+ 
+ std::unique_ptr<views::View> VerticalTabStripRegionView::RemoveTabStripView(
+     views::View* view) {
++  MoveLocationBarHome();
+   on_animation_update_subscription_.reset();
+   expand_on_hover_enabled_changed_subscription_.reset();
+   omnibox_tab_helper_observation_.Reset();
+@@ -905,8 +917,6 @@ std::unique_ptr<views::View> VerticalTab
+ }
+ 
+ void VerticalTabStripRegionView::UpdateInteriorMargin() {
+-  const int padding = GetLayoutConstant(
+-      LayoutConstant::kVerticalTabStripUncollapsedVerticalPadding);
+   int top_padding = 0;
+   BrowserView* const browser = browser_view();
+   if (browser && browser->IsZenModeEnabledForLayout()) {
+@@ -926,7 +936,9 @@ void VerticalTabStripRegionView::UpdateI
+   top_padding = std::max(
+       top_padding,
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding));
+-  interior_margin_ = gfx::Insets::TLBR(top_padding, 0, padding, 0);
++  // The space bar at the bottom keeps its own gap to the bottom of the
++  // window.
++  interior_margin_ = gfx::Insets::TLBR(top_padding, 0, 0, 0);
+   InvalidateLayout();
+ }
+ 
+@@ -948,6 +960,70 @@ void VerticalTabStripRegionView::OnColla
+       state == tabs::VerticalTabStripCollapseState::kCollapsed) {
+     UpdateExpandOnHoverState();
+   }
++  UpdateLocationBarPlacement(collapsed);
++}
++
++void VerticalTabStripRegionView::UpdateLocationBarPlacement(bool collapsed) {
++  LocationBarView* const location_bar = browser_view()->GetLocationBarView();
++  if (!location_bar || !content_area_view_) {
++    return;
++  }
++  const bool in_sidebar = location_bar->parent() == content_area_view_;
++  const bool wanted_in_sidebar = !collapsed && tab_strip_view();
++  if (in_sidebar == wanted_in_sidebar) {
++    return;
++  }
++  if (!wanted_in_sidebar) {
++    MoveLocationBarHome();
++    return;
++  }
++  views::View* const toolbar = location_bar->parent();
++  if (!toolbar) {
++    return;
++  }
++  location_bar_home_.SetView(toolbar);
++  location_bar_home_index_ = toolbar->GetIndexOf(location_bar).value();
++  if (const gfx::Insets* const margins =
++          location_bar->GetProperty(views::kMarginsKey)) {
++    location_bar_home_margins_ = *margins;
++  }
++  if (const views::FlexSpecification* const flex =
++          location_bar->GetProperty(views::kFlexBehaviorKey)) {
++    location_bar_home_flex_ = *flex;
++  }
++  std::unique_ptr<LocationBarView> owned =
++      toolbar->RemoveChildViewT(location_bar);
++  const int padding =
++      GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
++  owned->SetProperty(views::kMarginsKey,
++                     gfx::Insets::TLBR(0, padding, padding, padding));
++  owned->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
++                               views::MaximumFlexSizeRule::kPreferred));
++  content_area_view_->AddChildViewAt(std::move(owned), 0);
++  toolbar->InvalidateLayout();
++}
++
++void VerticalTabStripRegionView::MoveLocationBarHome() {
++  views::View* const toolbar = location_bar_home_.view();
++  LocationBarView* const location_bar =
++      browser_view() ? browser_view()->GetLocationBarView() : nullptr;
++  if (!toolbar || !location_bar || !content_area_view_ ||
++      location_bar->parent() != content_area_view_) {
++    return;
++  }
++  std::unique_ptr<LocationBarView> owned =
++      content_area_view_->RemoveChildViewT(location_bar);
++  owned->SetProperty(views::kMarginsKey, location_bar_home_margins_);
++  if (location_bar_home_flex_) {
++    owned->SetProperty(views::kFlexBehaviorKey, *location_bar_home_flex_);
++  }
++  toolbar->AddChildViewAt(
++      std::move(owned),
++      std::min(location_bar_home_index_, toolbar->children().size()));
++  toolbar->InvalidateLayout();
++  location_bar_home_.SetView(nullptr);
+ }
+ 
+ bool VerticalTabStripRegionView::IsCollapseButtonHovered() const {
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
-@@ -224,6 +224,11 @@ class TabStripView::TargetViewsTracker :
+@@ -52,6 +52,7 @@
+ #include "ui/views/accessibility/view_accessibility.h"
+ #include "ui/views/background.h"
+ #include "ui/views/controls/scroll_view.h"
++#include "ui/views/controls/separator.h"
+ #include "ui/views/layout/layout_types.h"
+ #include "ui/views/layout/proposed_layout.h"
+ #include "ui/views/view.h"
+@@ -224,6 +225,18 @@ class TabStripView::TargetViewsTracker :
        observations_{this};
  };
  
@@ -473,12 +633,19 @@
 +  InvalidateLayout();
 +}
 +
++void TabStripView::SetNewTabButton(
++    std::unique_ptr<views::View> new_tab_button) {
++  new_tab_separator_ = AddChildView(std::make_unique<views::Separator>());
++  new_tab_button_ = AddChildView(std::move(new_tab_button));
++  InvalidateLayout();
++}
++
  TabStripView::TabStripView(TabCollectionNode* collection_node)
      : orientation_(collection_node->orientation()),
        collection_node_(collection_node),
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.h
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.h
-@@ -69,6 +69,12 @@ class TabStripView final : public views:
+@@ -69,6 +69,17 @@ class TabStripView final : public views:
      return unpinned_tabs_scroll_view_;
    }
  
@@ -488,20 +655,36 @@
 +  void SetSpaceHeader(std::unique_ptr<views::View> space_header);
 +  views::View* space_header() const { return space_header_; }
 +
++  // The new tab button below the header and a separator, above the tabs.
++  void SetNewTabButton(std::unique_ptr<views::View> new_tab_button);
++  views::View* new_tab_button() const { return new_tab_button_; }
++  views::View* new_tab_separator() const { return new_tab_separator_; }
++
    // Returns `scroll_view`'s local bounds (mirrored for RTL) inset by any
    // active horizontal overflow indicator opaque regions or seam padding.
    gfx::Rect GetScrollViewUnmaskedBounds(
-@@ -194,6 +200,7 @@ class TabStripView final : public views:
+@@ -194,6 +205,9 @@ class TabStripView final : public views:
        pinned_right_overflow_indicator_ = nullptr;
    raw_ptr<views::Separator> tabs_separator_ = nullptr;
    raw_ptr<views::ScrollView> unpinned_tabs_scroll_view_ = nullptr;
 +  raw_ptr<views::View> space_header_ = nullptr;
++  raw_ptr<views::View> new_tab_separator_ = nullptr;
++  raw_ptr<views::View> new_tab_button_ = nullptr;
    raw_ptr<UnpinnedTabContainerView> unpinned_tabs_container_view_ = nullptr;
    raw_ptr<HorizontalTabStripOverflowIndicatorView>
        unpinned_left_overflow_indicator_ = nullptr;
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
-@@ -323,6 +323,21 @@ views::ProposedLayout TabStripViewLayout
+@@ -25,6 +25,8 @@ namespace {
+ // The gap that the vertical tab strip region adds above the new tab button,
+ // kBottomContainerGap in vertical_tab_strip_region_view.cc.
+ constexpr int kNewTabButtonTopGap = 2;
++// The gap above and below the separator over the new tab button.
++constexpr int kNewTabSeparatorGap = 4;
+ 
+ // The pinned container main axis size should not be larger than half the
+ // available space unless the unpinned container will not fill that space.
+@@ -323,6 +325,50 @@ views::ProposedLayout TabStripViewLayout
      y += pinned_container_bounds.height() + pinned_bottom_padding;
    }
  
@@ -517,6 +700,35 @@
 +    y += header_height;
 +    if (size_bounds.height().is_bounded()) {
 +      remaining_height = std::max(remaining_height - header_height, 0);
++    }
++  }
++
++  // A separator, then the new tab button, above the tabs. The separator
++  // goes when the tab strip is collapsed.
++  if (views::View* const new_tab_button = tab_strip_view->new_tab_button()) {
++    const int start_y = y;
++    const int padding =
++        GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
++    const int inner_width = size_bounds.width().value() - 2 * padding;
++    const bool separator_visible = !tab_strip_view->is_collapsed_;
++    if (separator_visible) {
++      y += kNewTabSeparatorGap;
++    }
++    layouts.child_layouts.emplace_back(
++        tab_strip_view->new_tab_separator(), separator_visible,
++        gfx::Rect(padding, y, inner_width,
++                  separator_visible ? views::Separator::kThickness : 0));
++    if (separator_visible) {
++      y += views::Separator::kThickness + kNewTabSeparatorGap;
++    }
++    const int button_height =
++        new_tab_button->GetPreferredSize(views::SizeBounds()).height();
++    layouts.child_layouts.emplace_back(
++        new_tab_button, true,
++        gfx::Rect(padding, y, inner_width, button_height));
++    y += button_height;
++    if (size_bounds.height().is_bounded()) {
++      remaining_height = std::max(remaining_height - (y - start_y), 0);
 +    }
 +  }
 +
@@ -545,7 +757,7 @@
      "top_container_button.cc",
 --- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
 +++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
-@@ -6,13 +6,37 @@
+@@ -6,35 +6,40 @@
  
  #include "base/functional/bind.h"
  #include "chrome/browser/ui/browser_element_identifiers.h"
@@ -560,22 +772,16 @@
  
 +namespace {
 +
-+// Added to the margin the spaces have from their own buttons.
-+constexpr int kSpacesBottomMargin = 4;
-+// The center of a tab icon, from the start of the tab.
-+constexpr int kTabIconCenter = 15;
-+
-+// In a row, the first mark of the spaces is centered on the tab icons.
++// The container spans the whole width of the tab strip. In a row, the space
++// bar keeps the same gap to the side and to the bottom of the window, so its
++// chips nest in the corner of the window; in a column it lines up with the
++// tabs.
 +gfx::Insets GetSpacesMargins(bool collapsed) {
-+  if (collapsed) {
-+    return gfx::Insets::TLBR(0, 0, kSpacesBottomMargin, 0);
-+  }
-+  // The container already starts at the tabs.
-+  const int start =
-+      kTabIconCenter -
-+      GetLayoutConstant(LayoutConstant::kVerticalTabStripCollapseButtonSize) /
-+          2;
-+  return gfx::Insets::TLBR(0, start, kSpacesBottomMargin, 0);
++  const int inset =
++      collapsed
++          ? GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding)
++          : SpaceSwitcher::kBarInset;
++  return gfx::Insets::TLBR(0, inset, inset, 0);
 +}
 +
 +}  // namespace
@@ -583,7 +789,53 @@
  VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
      tabs::VerticalTabStripStateController* state_controller,
      actions::ActionItem*,
-@@ -98,8 +122,9 @@ void VerticalTabStripBottomContainer::Up
+     BrowserWindowInterface* browser,
+     base::RepeatingClosure record_new_tab_button_pressed)
+-    : browser_(browser) {
++    : browser_(browser),
++      record_new_tab_button_pressed_(std::move(record_new_tab_button_pressed)) {
+   SetProperty(views::kElementIdentifierKey,
+               kVerticalTabStripBottomContainerElementId);
+-
+-  auto new_tab_button = std::make_unique<VerticalNewTabButton>(browser_);
+-  new_tab_button->SetOnContextMenuWillShowCallback(base::BindRepeating(
+-      &VerticalTabStripBottomContainer::OnNewTabButtonContextMenuWillShow,
+-      base::Unretained(this)));
+-  new_tab_button->SetOnContextMenuClosedCallback(base::BindRepeating(
+-      &VerticalTabStripBottomContainer::OnNewTabButtonContextMenuClosed,
+-      base::Unretained(this)));
+-
+-  new_tab_button_pressed_subscription_ =
+-      new_tab_button->RegisterWillInvokeActionCallback(
+-          record_new_tab_button_pressed);
+-
+-  new_tab_button_ = AddChildView(std::move(new_tab_button));
+   // The spacer takes the free height, so the spaces sit at the bottom of the
+   // tab strip.
+   spacer_ = AddChildView(std::make_unique<views::View>());
+@@ -70,6 +75,21 @@ bool VerticalTabStripBottomContainer::Is
+   return true;
+ }
+ 
++std::unique_ptr<VerticalNewTabButton>
++VerticalTabStripBottomContainer::CreateNewTabButton() {
++  auto new_tab_button = std::make_unique<VerticalNewTabButton>(browser_);
++  new_tab_button->SetOnContextMenuWillShowCallback(base::BindRepeating(
++      &VerticalTabStripBottomContainer::OnNewTabButtonContextMenuWillShow,
++      base::Unretained(this)));
++  new_tab_button->SetOnContextMenuClosedCallback(base::BindRepeating(
++      &VerticalTabStripBottomContainer::OnNewTabButtonContextMenuClosed,
++      base::Unretained(this)));
++  new_tab_button_pressed_subscription_ =
++      new_tab_button->RegisterWillInvokeActionCallback(
++          record_new_tab_button_pressed_);
++  return new_tab_button;
++}
++
+ void VerticalTabStripBottomContainer::OnCollapseStateChanged(
+     tabs::VerticalTabStripCollapseState state) {
+   // Updating the styles immediately at start of the animation by including
+@@ -98,8 +118,9 @@ void VerticalTabStripBottomContainer::Up
        collapsed ? views::BoxLayout::Orientation::kVertical
                  : views::BoxLayout::Orientation::kHorizontal);
    space_switcher_->SetMainAxisAlignment(
@@ -595,3 +847,104 @@
  }
  
  BEGIN_METADATA(VerticalTabStripBottomContainer)
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -34,6 +34,8 @@
+ #include "ui/views/controls/resize_area_delegate.h"
+ #include "ui/views/focus/focus_manager.h"
+ #include "ui/views/layout/delegating_layout_manager.h"
++#include "ui/views/layout/flex_layout_types.h"
++#include "ui/views/view_tracker.h"
+ 
+ class BrowserView;
+ class VerticalTabStripBottomContainer;
+@@ -154,6 +156,12 @@ class VerticalTabStripRegionView final
+   }
+ 
+  private:
++  // While the tab strip is expanded, the location bar of the toolbar sits at
++  // the top of the sidebar, under the buttons of the toolbar. It goes back to
++  // the toolbar when the tab strip collapses or goes.
++  void UpdateLocationBarPlacement(bool collapsed);
++  void MoveLocationBarHome();
++
+   // Since VerticalTabStripRegionView inherits from AccessiblePaneView, which is
+   // a FocusChangeListener, we need to have a separate focus listener to avoid
+   // conflicts with the base class implementation which conditionally listens
+@@ -265,6 +273,13 @@ class VerticalTabStripRegionView final
+   // when the animation ends.
+   tabs::VerticalTabStripState target_collapse_state_;
+ 
++  // The toolbar the location bar came from, its place and the properties it
++  // had there, while the location bar is in the sidebar.
++  views::ViewTracker location_bar_home_;
++  size_t location_bar_home_index_ = 0;
++  gfx::Insets location_bar_home_margins_;
++  std::optional<views::FlexSpecification> location_bar_home_flex_;
++
+   base::CallbackListSubscription collapsed_state_changed_subscription_;
+   base::RepeatingCallback<void(bool)>
+       update_state_controller_collapsed_callback_;
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
+@@ -5,7 +5,10 @@
+ #ifndef CHROME_BROWSER_UI_VIEWS_TABS_VERTICAL_VERTICAL_TAB_STRIP_BOTTOM_CONTAINER_H_
+ #define CHROME_BROWSER_UI_VIEWS_TABS_VERTICAL_VERTICAL_TAB_STRIP_BOTTOM_CONTAINER_H_
+ 
++#include <memory>
++
+ #include "base/callback_list.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/views/layout/flex_layout_view.h"
+@@ -24,7 +27,8 @@ class VerticalTabStripStateController;
+ enum class VerticalTabStripCollapseState;
+ }  // namespace tabs
+ 
+-// Bottom container of the vertical tab strip which includes the new tab button.
++// Bottom container of the vertical tab strip, with the space bar. It makes the
++// new tab button, which sits above the tabs.
+ class VerticalTabStripBottomContainer : public views::FlexLayoutView {
+   METADATA_HEADER(VerticalTabStripBottomContainer, views::FlexLayoutView)
+  public:
+@@ -39,6 +43,10 @@ class VerticalTabStripBottomContainer :
+ 
+   void OnCollapseStateChanged(tabs::VerticalTabStripCollapseState state);
+ 
++  // A new tab button that keeps the tab strip expanded while its menu is
++  // open.
++  std::unique_ptr<VerticalNewTabButton> CreateNewTabButton();
++
+  private:
+   void OnNewTabButtonContextMenuWillShow();
+   void OnNewTabButtonContextMenuClosed();
+@@ -46,7 +54,7 @@ class VerticalTabStripBottomContainer :
+   void UpdateButtonStyles(bool collapsed);
+ 
+   raw_ptr<BrowserWindowInterface> browser_ = nullptr;
+-  raw_ptr<VerticalNewTabButton> new_tab_button_ = nullptr;
++  base::RepeatingClosure record_new_tab_button_pressed_;
+   raw_ptr<views::View> spacer_ = nullptr;
+   raw_ptr<SpaceSwitcher> space_switcher_ = nullptr;
+   base::CallbackListSubscription collapsed_state_change_subscription_;
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_focus_swipe_controller.cc
+@@ -46,8 +46,15 @@ void VerticalTabStripFocusSwipeControlle
+   }
+ 
+   ui::MouseWheelEvent* wheel_event = event->AsMouseWheelEvent();
+-  ProcessSwipeOffset(static_cast<float>(wheel_event->x_offset()),
+-                     static_cast<float>(wheel_event->y_offset()), wheel_event);
++  float x_offset = static_cast<float>(wheel_event->x_offset());
++  float y_offset = static_cast<float>(wheel_event->y_offset());
++  // A mouse wheel turned with Shift held scrolls sideways, as it does in
++  // pages: rolling down goes to the next space.
++  if (wheel_event->IsShiftDown() && x_offset == 0) {
++    x_offset = y_offset;
++    y_offset = 0;
++  }
++  ProcessSwipeOffset(x_offset, y_offset, wheel_event);
+ }
+ #elif BUILDFLAG(IS_MAC)
+ void VerticalTabStripFocusSwipeController::OnScrollEvent(
