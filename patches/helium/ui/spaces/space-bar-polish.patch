@@ -39661,7 +39661,20 @@
    if (web_app_window_title_) {
      CHECK(GetIsWebAppType(), base::NotFatalUntil::M162);
      web_app_window_title_->SetText(GetWindowTitle());
-@@ -5494,6 +5505,10 @@ views::CloseRequestResult BrowserView::O
+@@ -3208,6 +3219,12 @@ void BrowserView::SetFocusToLocationBar(
+   // and can receive focus.  A synchronous layout is required so the toolbar
+   // has non-zero height before FocusLocation runs.
+   if (zen_mode_enabled_) {
++    // With the sidebar shown, the omnibox lives in it, so the sidebar must
++    // show too.
++    if (ShouldDrawVerticalTabStrip()) {
++      zen_cursor_exit_timer_.Stop();
++      zen_side_chrome_animation_.Reset(1);
++    }
+     RevealZenModeTopChromeImmediately();
+   }
+ 
+@@ -5494,6 +5511,10 @@ views::CloseRequestResult BrowserView::O
      return views::CloseRequestResult::kCannotClose;
    }
  
@@ -39672,7 +39685,7 @@
    // Give beforeunload handlers, the user, or policy the chance to cancel the
    // close before we hide the window below.
    if (!UnloadController::From(browser_)->HandleBeforeClose()) {
-@@ -7194,6 +7209,7 @@ void BrowserView::OnSpaceThemeChanged()
+@@ -7194,6 +7215,7 @@ void BrowserView::OnSpaceThemeChanged()
    if (browser_widget_ && IsActiveInBrowserWidget()) {
      browser_widget_->ThemeChanged();
    }
