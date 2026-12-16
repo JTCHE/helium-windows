@@ -543,3 +543,55 @@
      "space_switcher.cc",
      "space_theme_bubble.cc",
      "top_container_button.cc",
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+@@ -6,13 +6,37 @@
+ 
+ #include "base/functional/bind.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
++#include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/tabs/vertical/space_switcher.h"
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_new_tab_button.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/gfx/geometry/insets.h"
+ #include "ui/views/view_class_properties.h"
+ 
++namespace {
++
++// Added to the margin the spaces have from their own buttons.
++constexpr int kSpacesBottomMargin = 4;
++// The center of a tab icon, from the start of the tab.
++constexpr int kTabIconCenter = 15;
++
++// In a row, the first mark of the spaces is centered on the tab icons.
++gfx::Insets GetSpacesMargins(bool collapsed) {
++  if (collapsed) {
++    return gfx::Insets::TLBR(0, 0, kSpacesBottomMargin, 0);
++  }
++  // The container already starts at the tabs.
++  const int start =
++      kTabIconCenter -
++      GetLayoutConstant(LayoutConstant::kVerticalTabStripCollapseButtonSize) /
++          2;
++  return gfx::Insets::TLBR(0, start, kSpacesBottomMargin, 0);
++}
++
++}  // namespace
++
+ VerticalTabStripBottomContainer::VerticalTabStripBottomContainer(
+     tabs::VerticalTabStripStateController* state_controller,
+     actions::ActionItem*,
+@@ -98,8 +122,9 @@ void VerticalTabStripBottomContainer::Up
+       collapsed ? views::BoxLayout::Orientation::kVertical
+                 : views::BoxLayout::Orientation::kHorizontal);
+   space_switcher_->SetMainAxisAlignment(
+-      collapsed ? views::BoxLayout::MainAxisAlignment::kStart
+-                : views::BoxLayout::MainAxisAlignment::kCenter);
++      views::BoxLayout::MainAxisAlignment::kStart);
++  space_switcher_->SetProperty(views::kMarginsKey,
++                               GetSpacesMargins(collapsed));
+ }
+ 
+ BEGIN_METADATA(VerticalTabStripBottomContainer)
