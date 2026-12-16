@@ -1,6 +1,15 @@
 --- a/chrome/app/generated_resources.grd
 +++ b/chrome/app/generated_resources.grd
-@@ -12338,8 +12338,20 @@ Check your passwords anytime in <ph name
+@@ -12335,11 +12335,29 @@ Check your passwords anytime in <ph name
+       <message name="IDS_SAVED_TAB_GROUPS_MENU" desc="The title of the 'Tab groups' menu in the App Menu.">
+         Tab groups
+       </message>
++      <message name="IDS_SPACE_ICON_TITLE" desc="The title of a bubble in which the user picks the icon of a space, a set of tabs that shares the window with other spaces.">
++        Space icon
++      </message>
++      <message name="IDS_SPACE_ICON_NONE" desc="The accessible name of the choice that gives a space no icon, so that it shows a dot in its color instead.">
++        No icon
++      </message>
        <message name="IDS_SPACE_COLOR_TITLE" desc="The title of a bubble in which the user picks the color of a space, a set of tabs that shares the window with other spaces.">
          Space color
        </message>
@@ -23,7 +32,7 @@
        </message>
        <if expr="not use_titlecase">
          <message name="IDS_SAVED_TAB_GROUP_TABS_COUNT" desc="Title of unnamed saved tab group in Everything menu. [ICU_Syntax]">
-@@ -12363,6 +12375,9 @@ Check your passwords anytime in <ph name
+@@ -12363,14 +12381,20 @@ Check your passwords anytime in <ph name
          <message name="IDS_NEW_SPACE" desc="The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
            New space
          </message>
@@ -33,16 +42,19 @@
          <message name="IDS_NAME_SPACE" desc="The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
            Name space...
          </message>
-@@ -12370,7 +12385,7 @@ Check your passwords anytime in <ph name
+         <message name="IDS_CHANGE_SPACE_COLOR" desc="The label of a context menu item for picking the color of a space, a set of tabs that shares the window with other spaces.">
            Change color...
          </message>
++        <message name="IDS_CHANGE_SPACE_ICON" desc="The label of a context menu item for picking the icon of a space, a set of tabs that shares the window with other spaces.">
++          Change icon...
++        </message>
          <message name="IDS_CLOSE_SPACE" desc="The label of a context menu item that closes a space and its tabs, a space being a set of tabs that shares the window with other spaces.">
 -          Close space
 +          Delete space
          </message>
        </if>
        <if expr="use_titlecase">
-@@ -12395,6 +12410,9 @@ Check your passwords anytime in <ph name
+@@ -12395,14 +12419,20 @@ Check your passwords anytime in <ph name
          <message name="IDS_NEW_SPACE" desc="In Title Case: The label of a context menu item for opening a new space, a set of tabs that shares the window with other spaces.">
            New Space
          </message>
@@ -52,9 +64,12 @@
          <message name="IDS_NAME_SPACE" desc="In Title Case: The label of a context menu item for giving a user-specified name to a space, a set of tabs that shares the window with other spaces.">
            Name Space...
          </message>
-@@ -12402,7 +12420,7 @@ Check your passwords anytime in <ph name
+         <message name="IDS_CHANGE_SPACE_COLOR" desc="In Title Case: The label of a context menu item for picking the color of a space, a set of tabs that shares the window with other spaces.">
            Change Color...
          </message>
++        <message name="IDS_CHANGE_SPACE_ICON" desc="In Title Case: The label of a context menu item for picking the icon of a space, a set of tabs that shares the window with other spaces.">
++          Change Icon...
++        </message>
          <message name="IDS_CLOSE_SPACE" desc="In Title Case: The label of a context menu item that closes a space and its tabs, a space being a set of tabs that shares the window with other spaces.">
 -          Close Space
 +          Delete Space
@@ -543,7 +558,7 @@
    InvalidateLayout();
  }
  
-@@ -948,6 +960,70 @@ void VerticalTabStripRegionView::OnColla
+@@ -948,6 +960,81 @@ void VerticalTabStripRegionView::OnColla
        state == tabs::VerticalTabStripCollapseState::kCollapsed) {
      UpdateExpandOnHoverState();
    }
@@ -589,6 +604,14 @@
 +      views::FlexSpecification(views::MinimumFlexSizeRule::kPreferred,
 +                               views::MaximumFlexSizeRule::kPreferred));
 +  content_area_view_->AddChildViewAt(std::move(owned), 0);
++  // The buttons after the location bar stay at the end of the toolbar.
++  auto spacer = std::make_unique<views::View>();
++  spacer->SetProperty(
++      views::kFlexBehaviorKey,
++      views::FlexSpecification(views::MinimumFlexSizeRule::kScaleToZero,
++                               views::MaximumFlexSizeRule::kUnbounded));
++  location_bar_spacer_.SetView(
++      toolbar->AddChildViewAt(std::move(spacer), location_bar_home_index_));
 +  toolbar->InvalidateLayout();
 +}
 +
@@ -599,6 +622,9 @@
 +  if (!toolbar || !location_bar || !content_area_view_ ||
 +      location_bar->parent() != content_area_view_) {
 +    return;
++  }
++  if (views::View* const spacer = location_bar_spacer_.view()) {
++    toolbar->RemoveChildViewT(spacer).reset();
 +  }
 +  std::unique_ptr<LocationBarView> owned =
 +      content_area_view_->RemoveChildViewT(location_bar);
@@ -737,24 +763,36 @@
    // strip is collapsed, tab groups need to draw the group colored line in this
 --- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
 +++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
-@@ -8,6 +8,8 @@ import("//chrome/common/features.gni")
+@@ -8,6 +8,10 @@ import("//chrome/common/features.gni")
  source_set("vertical") {
    sources = [
      "space_color_grid.h",
 +    "space_header_view.h",
++    "space_icon_bubble.h",
++    "space_icons.h",
 +    "space_menu.h",
      "space_switcher.h",
      "space_theme_bubble.h",
      "top_container_button.h",
-@@ -45,6 +47,8 @@ source_set("vertical") {
+@@ -45,6 +49,10 @@ source_set("vertical") {
  source_set("impl") {
    sources = [
      "space_color_grid.cc",
 +    "space_header_view.cc",
++    "space_icon_bubble.cc",
++    "space_icons.cc",
 +    "space_menu.cc",
      "space_switcher.cc",
      "space_theme_bubble.cc",
      "top_container_button.cc",
+@@ -96,6 +104,7 @@ source_set("impl") {
+     "//components/performance_manager",
+     "//components/tab_groups",
+     "//components/tabs:impl",
++    "//components/vector_icons",
+     "//content/public/browser",
+     "//skia",
+     "//third_party/abseil-cpp:absl",
 --- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
 +++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
 @@ -6,35 +6,40 @@
@@ -871,13 +909,15 @@
    // Since VerticalTabStripRegionView inherits from AccessiblePaneView, which is
    // a FocusChangeListener, we need to have a separate focus listener to avoid
    // conflicts with the base class implementation which conditionally listens
-@@ -265,6 +273,13 @@ class VerticalTabStripRegionView final
+@@ -265,6 +273,15 @@ class VerticalTabStripRegionView final
    // when the animation ends.
    tabs::VerticalTabStripState target_collapse_state_;
  
 +  // The toolbar the location bar came from, its place and the properties it
 +  // had there, while the location bar is in the sidebar.
 +  views::ViewTracker location_bar_home_;
++  // Holds the place of the location bar in the toolbar.
++  views::ViewTracker location_bar_spacer_;
 +  size_t location_bar_home_index_ = 0;
 +  gfx::Insets location_bar_home_margins_;
 +  std::optional<views::FlexSpecification> location_bar_home_flex_;
