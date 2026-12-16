@@ -642,7 +642,15 @@
  bool VerticalTabStripRegionView::IsCollapseButtonHovered() const {
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
-@@ -52,6 +52,7 @@
+@@ -46,12 +46,15 @@
+ #include "ui/accessibility/platform/assistive_tech.h"
+ #include "ui/accessibility/platform/ax_platform.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
++#include "ui/color/color_provider.h"
+ #include "ui/compositor/layer.h"
++#include "ui/gfx/canvas.h"
+ #include "ui/gfx/geometry/insets.h"
+ #include "ui/gfx/geometry/rect.h"
  #include "ui/views/accessibility/view_accessibility.h"
  #include "ui/views/background.h"
  #include "ui/views/controls/scroll_view.h"
@@ -650,10 +658,31 @@
  #include "ui/views/layout/layout_types.h"
  #include "ui/views/layout/proposed_layout.h"
  #include "ui/views/view.h"
-@@ -224,6 +225,18 @@ class TabStripView::TargetViewsTracker :
+@@ -224,6 +227,39 @@ class TabStripView::TargetViewsTracker :
        observations_{this};
  };
  
++// The line between the pins of a space and its other tabs: faint, so it
++// parts the two groups without drawing the eye.
++class SpaceTabsSeparator : public views::View {
++  METADATA_HEADER(SpaceTabsSeparator, views::View)
++
++ public:
++  void OnPaint(gfx::Canvas* canvas) override {
++    canvas->FillRect(
++        GetLocalBounds(),
++        SkColorSetA(GetColorProvider()->GetColor(
++                        kColorTabForegroundInactiveFrameActive),
++                    kAlpha));
++  }
++
++ private:
++  static constexpr SkAlpha kAlpha = 0x1F;
++};
++
++BEGIN_METADATA(SpaceTabsSeparator)
++END_METADATA
++
 +void TabStripView::SetSpaceHeader(std::unique_ptr<views::View> space_header) {
 +  space_header_ = AddChildView(std::move(space_header));
 +  InvalidateLayout();
@@ -661,7 +690,7 @@
 +
 +void TabStripView::SetNewTabButton(
 +    std::unique_ptr<views::View> new_tab_button) {
-+  new_tab_separator_ = AddChildView(std::make_unique<views::Separator>());
++  new_tab_separator_ = AddChildView(std::make_unique<SpaceTabsSeparator>());
 +  new_tab_button_ = AddChildView(std::move(new_tab_button));
 +  InvalidateLayout();
 +}
@@ -701,16 +730,18 @@
        unpinned_left_overflow_indicator_ = nullptr;
 --- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
 +++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
-@@ -25,6 +25,8 @@ namespace {
+@@ -25,6 +25,10 @@ namespace {
  // The gap that the vertical tab strip region adds above the new tab button,
  // kBottomContainerGap in vertical_tab_strip_region_view.cc.
  constexpr int kNewTabButtonTopGap = 2;
 +// The gap above and below the separator over the new tab button.
-+constexpr int kNewTabSeparatorGap = 4;
++constexpr int kNewTabSeparatorGap = 6;
++// The separator starts on the icons of the tabs.
++constexpr int kSeparatorInset = 7;
  
  // The pinned container main axis size should not be larger than half the
  // available space unless the unpinned container will not fill that space.
-@@ -323,6 +325,50 @@ views::ProposedLayout TabStripViewLayout
+@@ -323,6 +327,52 @@ views::ProposedLayout TabStripViewLayout
      y += pinned_container_bounds.height() + pinned_bottom_padding;
    }
  
@@ -730,19 +761,21 @@
 +  }
 +
 +  // A separator, then the new tab button, above the tabs. The separator
-+  // goes when the tab strip is collapsed.
++  // parts the pins from the other tabs, so it shows only when there are
++  // other tabs, and not in a collapsed tab strip.
 +  if (views::View* const new_tab_button = tab_strip_view->new_tab_button()) {
 +    const int start_y = y;
 +    const int padding =
 +        GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
 +    const int inner_width = size_bounds.width().value() - 2 * padding;
-+    const bool separator_visible = !tab_strip_view->is_collapsed_;
++    const bool separator_visible =
++        !tab_strip_view->is_collapsed_ && unpinned_preferred_height > 0;
 +    if (separator_visible) {
 +      y += kNewTabSeparatorGap;
 +    }
 +    layouts.child_layouts.emplace_back(
 +        tab_strip_view->new_tab_separator(), separator_visible,
-+        gfx::Rect(padding, y, inner_width,
++        gfx::Rect(padding + kSeparatorInset, y, inner_width - kSeparatorInset,
 +                  separator_visible ? views::Separator::kThickness : 0));
 +    if (separator_visible) {
 +      y += views::Separator::kThickness + kNewTabSeparatorGap;
@@ -819,7 +852,7 @@
 +      collapsed
 +          ? GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding)
 +          : SpaceSwitcher::kBarInset;
-+  return gfx::Insets::TLBR(0, inset, inset, 0);
++  return gfx::Insets::TLBR(0, inset, inset, collapsed ? 0 : inset);
 +}
 +
 +}  // namespace
