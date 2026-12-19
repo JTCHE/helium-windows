@@ -19,3 +19,4 @@ helium/ui/spaces/spaces-stand-for-profiles.patch
 helium/ui/spaces/tab-strip-top-gap.patch
 helium/ui/spaces/space-bar-polish.patch
 helium/ui/spaces/space-store.patch
+helium/core/tab-cycling-mru-active-first.patch
