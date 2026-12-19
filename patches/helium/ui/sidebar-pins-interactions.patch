@@ -1,0 +1,80 @@
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -71,6 +71,8 @@
+ #include "ui/display/screen.h"
+ #include "ui/events/event.h"
+ #include "ui/gfx/geometry/point.h"
++#include "ui/views/controls/menu/menu_controller.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/resize_area.h"
+@@ -1124,6 +1126,19 @@ void VerticalTabStripRegionView::UpdateE
+     return;
+   }
+ 
++  // An interaction that started in the sidebar pins it: while a menu, a
++  // bubble anchored in it or its focus is still open, it neither collapses
++  // nor changes. Once the interaction ends, the check runs again, so the
++  // sidebar collapses if the pointer has left it.
++  if (is_expanded_on_hover_ && HasInteractionInSidebar()) {
++    ResetExpandOnHoverTimers();
++    interaction_timer_.Start(
++        FROM_HERE, base::Milliseconds(200),
++        base::BindOnce(&VerticalTabStripRegionView::UpdateExpandOnHoverState,
++                       base::Unretained(this), std::nullopt));
++    return;
++  }
++
+   // If the keep expanded lock is held, expand the tab strip.
+   if (keep_expanded_lock_count_ > 0) {
+     if (!is_expanded_on_hover_) {
+@@ -1361,3 +1376,28 @@ void VerticalTabStripRegionView::OnActiv
+ 
+ BEGIN_METADATA(VerticalTabStripRegionView)
+ END_METADATA
++
++bool VerticalTabStripRegionView::HasInteractionInSidebar() const {
++  if (GetFocusManager() && Contains(GetFocusManager()->GetFocusedView())) {
++    return true;
++  }
++  if (views::MenuController::GetActiveInstance()) {
++    return true;
++  }
++  if (!GetWidget()) {
++    return false;
++  }
++  for (views::Widget* widget :
++       views::Widget::GetAllOwnedWidgets(GetWidget()->GetNativeView())) {
++    if (!widget->IsVisible() || !widget->widget_delegate()) {
++      continue;
++    }
++    views::BubbleDialogDelegate* const bubble =
++        widget->widget_delegate()->AsBubbleDialogDelegate();
++    if (bubble && bubble->GetAnchorView() &&
++        Contains(bubble->GetAnchorView())) {
++      return true;
++    }
++  }
++  return false;
++}
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -190,6 +190,8 @@ class VerticalTabStripRegionView final
+   bool HasOrganizerPanelView() const override;
+ 
+   void HandleMouseExited();
++  // Whether a menu, a bubble anchored in the sidebar or its focus is open.
++  bool HasInteractionInSidebar() const;
+ 
+   void AddTabStripView(std::unique_ptr<views::View> view) override;
+   std::unique_ptr<views::View> RemoveTabStripView(views::View* view) override;
+@@ -316,6 +318,8 @@ class VerticalTabStripRegionView final
+ 
+   // The mouse exit event debounce timer.
+   base::OneShotTimer mouse_exit_timer_;
++  // Checks again for the end of an interaction that pins the sidebar open.
++  base::OneShotTimer interaction_timer_;
+ 
+   // Debounces transient active -> inactive -> active blips (e.g. during child
+   // popup/bubble focus handoffs) before collapsing expand-on-hover.

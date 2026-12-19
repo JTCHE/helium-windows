@@ -21,3 +21,4 @@ helium/ui/spaces/space-bar-polish.patch
 helium/ui/spaces/space-store.patch
 helium/core/tab-cycling-mru-active-first.patch
 helium/ui/spaces/space-emoji.patch
+helium/ui/sidebar-pins-interactions.patch
