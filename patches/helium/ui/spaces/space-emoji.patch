@@ -1,0 +1,63 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -12341,6 +12341,42 @@ Check your passwords anytime in <ph name
+       <message name="IDS_SPACE_TOOLTIP_WITH_PROFILE" desc="The tooltip of a space in the space bar, when the browser has several profiles: the name of the space, then the profile it uses.">
+         <ph name="SPACE_NAME">$1<ex>Work</ex></ph> · <ph name="PROFILE_NAME">$2<ex>ArtFX</ex></ph>
+       </message>
++      <message name="IDS_SPACE_ICON_EMOJI" desc="The label of the segment of the space icon picker that lists emoji.">
++        Emoji
++      </message>
++      <message name="IDS_SPACE_ICON_GLYPHS" desc="The label of the segment of the space icon picker that lists monochrome icons.">
++        Icon
++      </message>
++      <message name="IDS_SPACE_ICON_SEARCH" desc="The placeholder of the field that searches the emoji of the space icon picker by name.">
++        Search emoji
++      </message>
++      <message name="IDS_SPACE_ICON_REMOVE" desc="The tooltip of the button that removes the icon of a space, so that it shows a dot in its color instead.">
++        Remove icon
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_SMILEYS" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Smileys and people
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_NATURE" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Animals and nature
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_FOOD" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Food and drink
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_ACTIVITIES" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Activities
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_TRAVEL" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Travel and places
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_OBJECTS" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Objects
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_SYMBOLS" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Symbols
++      </message>
++      <message name="IDS_SPACE_EMOJI_GROUP_FLAGS" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
++        Flags
++      </message>
+       <message name="IDS_SPACE_ICON_NONE" desc="The accessible name of the choice that gives a space no icon, so that it shows a dot in its color instead.">
+         No icon
+       </message>
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -8,6 +8,7 @@ import("//chrome/common/features.gni")
+ source_set("vertical") {
+   sources = [
+     "space_color_grid.h",
++    "space_emoji.h",
+     "space_header_view.h",
+     "space_icon_bubble.h",
+     "space_icons.h",
+@@ -49,6 +50,7 @@ source_set("vertical") {
+ source_set("impl") {
+   sources = [
+     "space_color_grid.cc",
++    "space_emoji_data.cc",
+     "space_header_view.cc",
+     "space_icon_bubble.cc",
+     "space_icons.cc",
