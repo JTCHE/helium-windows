@@ -1,0 +1,12 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -12353,6 +12353,9 @@ Check your passwords anytime in <ph name
+       <message name="IDS_SPACE_ICON_REMOVE" desc="The tooltip of the button that removes the icon of a space, so that it shows a dot in its color instead.">
+         Remove icon
+       </message>
++      <message name="IDS_SPACE_ICON_NO_RESULTS" desc="Shown in the emoji picker of a space icon when no emoji matches the search.">
++        No emoji found
++      </message>
+       <message name="IDS_SPACE_EMOJI_GROUP_SMILEYS" desc="The name of a category of the emoji picker of a space icon; a button jumps to it.">
+         Smileys and people
+       </message>

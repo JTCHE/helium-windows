@@ -1,0 +1,147 @@
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -270,6 +270,11 @@ void VerticalTabStripRegionView::OnAnima
+       if (motion == TabStripAnimations::kCollapse) {
+         update_state_controller_collapsed_callback_.Run(true);
+       }
++      // The rail comes back only once the sidebar is narrow again.
++      if (motion == TabStripAnimations::kCollapseOnHover &&
++          !is_expanded_on_hover_) {
++        SetNarrowLayout(state_controller_->IsCollapsed());
++      }
+       InvalidateLayout();
+       break;
+     }
+@@ -954,9 +959,7 @@ void VerticalTabStripRegionView::OnColla
+ 
+   resize_area_width_ = collapsed ? kCollapsedResizeAreaWidth : kResizeAreaWidth;
+ 
+-  if (tab_strip_view()) {
+-    tab_strip_view()->SetCollapsedState(collapsed);
+-  }
++  SetNarrowLayout(collapsed && !is_expanded_on_hover_);
+ 
+   if (state == tabs::VerticalTabStripCollapseState::kExpanded ||
+       state == tabs::VerticalTabStripCollapseState::kCollapsed) {
+@@ -1268,6 +1271,10 @@ void VerticalTabStripRegionView::ResetEx
+ void VerticalTabStripRegionView::AnimateExpandOnHover(bool expand) {
+   is_expanded_on_hover_ = expand;
+   ResetExpandOnHoverTimers();
++  // The wide layout shows as the sidebar starts to open.
++  if (expand) {
++    SetNarrowLayout(false);
++  }
+ 
+   if (expand) {
+     expand_on_hover_start_time_ = base::TimeTicks::Now();
+@@ -1290,6 +1297,13 @@ void VerticalTabStripRegionView::Animate
+                      : TabStripAnimations::kCollapseOnHover);
+ }
+ 
++void VerticalTabStripRegionView::SetNarrowLayout(bool narrow) {
++  if (tab_strip_view()) {
++    tab_strip_view()->SetCollapsedState(narrow);
++  }
++  bottom_button_container_->UpdateButtonStyles(narrow);
++}
++
+ void VerticalTabStripRegionView::RegisterExpandOnHoverLock(
+     VerticalTabStripExpandOnHoverLock* lock) {
+   hover_locks_.insert(lock);
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -193,6 +193,11 @@ class VerticalTabStripRegionView final
+   // Whether a menu, a bubble anchored in the sidebar or its focus is open.
+   bool HasInteractionInSidebar() const;
+ 
++  // A narrow sidebar shows the collapsed rail: no space header, the spaces
++  // in a column. A sidebar that expands under the pointer is wide, like an
++  // expanded one.
++  void SetNarrowLayout(bool narrow);
++
+   void AddTabStripView(std::unique_ptr<views::View> view) override;
+   std::unique_ptr<views::View> RemoveTabStripView(views::View* view) override;
+ 
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+@@ -25,10 +25,10 @@ constexpr int kTabButtonCenterInset = 15
+ // The container spans the whole width of the tab strip. In a row, the first
+ // space mark is centered on the favicons of the tabs and "+" on their close
+ // buttons; in a column the bar lines up with the tabs.
+-gfx::Insets GetSpacesMargins(bool collapsed) {
++gfx::Insets GetSpacesMargins(bool narrow) {
+   const int padding =
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+-  if (collapsed) {
++  if (narrow) {
+     return gfx::Insets::TLBR(0, padding, padding, 0);
+   }
+   const int side_inset =
+@@ -59,17 +59,6 @@ VerticalTabStripBottomContainer::Vertica
+   space_switcher_ = AddChildView(std::make_unique<SpaceSwitcher>(browser_));
+ 
+   UpdateButtonStyles(state_controller->IsCollapsed());
+-  // The collapse state decides, not the width: a collapsed tab strip that
+-  // expands under the pointer only grows wider, and nothing in it moves.
+-  collapse_changed_subscription_ =
+-      state_controller->RegisterOnCollapseChanged(base::BindRepeating(
+-          &VerticalTabStripBottomContainer::OnCollapseChanged,
+-          base::Unretained(this)));
+-}
+-
+-void VerticalTabStripBottomContainer::OnCollapseChanged(
+-    tabs::VerticalTabStripCollapseState state) {
+-  UpdateButtonStyles(state != tabs::VerticalTabStripCollapseState::kExpanded);
+ }
+ 
+ VerticalTabStripBottomContainer::~VerticalTabStripBottomContainer() = default;
+@@ -117,18 +106,18 @@ void VerticalTabStripBottomContainer::On
+   expand_on_hover_lock_.reset();
+ }
+ 
+-void VerticalTabStripBottomContainer::UpdateButtonStyles(bool collapsed) {
++void VerticalTabStripBottomContainer::UpdateButtonStyles(bool narrow) {
+   // The new tab button is on top and the spaces are at the bottom. The spaces
+-  // are in a row, or in a column when the tab strip is collapsed.
++  // are in a row, or in a column when the tab strip is narrow.
+   SetOrientation(views::LayoutOrientation::kVertical);
+   SetCrossAxisAlignment(views::LayoutAlignment::kStretch);
+   space_switcher_->SetOrientation(
+-      collapsed ? views::BoxLayout::Orientation::kVertical
++      narrow ? views::BoxLayout::Orientation::kVertical
+                 : views::BoxLayout::Orientation::kHorizontal);
+   space_switcher_->SetMainAxisAlignment(
+       views::BoxLayout::MainAxisAlignment::kStart);
+   space_switcher_->SetProperty(views::kMarginsKey,
+-                               GetSpacesMargins(collapsed));
++                               GetSpacesMargins(narrow));
+ }
+ 
+ BEGIN_METADATA(VerticalTabStripBottomContainer)
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
+@@ -45,21 +45,21 @@ class VerticalTabStripBottomContainer :
+   // open.
+   std::unique_ptr<VerticalNewTabButton> CreateNewTabButton();
+ 
++  // A narrow tab strip shows the spaces in a column, a wide one in a row.
++  void UpdateButtonStyles(bool narrow);
++
+  private:
+   // views::View:
+ 
+   void OnNewTabButtonContextMenuWillShow();
+   void OnNewTabButtonContextMenuClosed();
+ 
+-  void OnCollapseChanged(tabs::VerticalTabStripCollapseState state);
+-  void UpdateButtonStyles(bool collapsed);
+ 
+   raw_ptr<BrowserWindowInterface> browser_ = nullptr;
+   base::RepeatingClosure record_new_tab_button_pressed_;
+   raw_ptr<views::View> spacer_ = nullptr;
+   raw_ptr<SpaceSwitcher> space_switcher_ = nullptr;
+   base::CallbackListSubscription new_tab_button_pressed_subscription_;
+-  base::CallbackListSubscription collapse_changed_subscription_;
+ 
+   std::unique_ptr<ExpandOnHoverLock> expand_on_hover_lock_;
+ };

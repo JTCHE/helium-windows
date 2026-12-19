@@ -1,0 +1,43 @@
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+@@ -329,16 +329,15 @@ views::ProposedLayout TabStripViewLayout
+     y += pinned_container_bounds.height() + pinned_bottom_padding;
+   }
+ 
+-  // The collapse state decides, not the width: a collapsed tab strip that
+-  // expands under the pointer only grows wider, and nothing in it moves.
++  // The narrow rail hides the header and the separator but keeps their room,
++  // so nothing moves when the rail opens under the pointer and they show.
+   const bool narrow = tab_strip_view->is_collapsed();
+ 
+   // The header of the space sits between the pinned tabs and the other tabs.
+   // It sizes itself: a gap above, then a row as high as a tab.
+   if (views::View* const space_header = tab_strip_view->space_header()) {
+     const bool visible = !narrow;
+-    const int header_height =
+-        visible ? space_header->GetPreferredSize().height() : 0;
++    const int header_height = space_header->GetPreferredSize().height();
+     layouts.child_layouts.emplace_back(
+         space_header, visible,
+         gfx::Rect(0, y, size_bounds.width().value(), header_height));
+@@ -356,8 +355,9 @@ views::ProposedLayout TabStripViewLayout
+     const int padding =
+         GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+     const int inner_width = size_bounds.width().value() - 2 * padding;
+-    const bool separator_visible = !narrow && unpinned_preferred_height > 0;
+-    if (separator_visible) {
++    const bool separator_room = unpinned_preferred_height > 0;
++    const bool separator_visible = !narrow && separator_room;
++    if (separator_room) {
+       y += kNewTabSeparatorGap;
+     }
+     layouts.child_layouts.emplace_back(
+@@ -365,7 +365,7 @@ views::ProposedLayout TabStripViewLayout
+         gfx::Rect(padding + kSeparatorInset, y,
+                   inner_width - 2 * kSeparatorInset,
+                   separator_visible ? views::Separator::kThickness : 0));
+-    if (separator_visible) {
++    if (separator_room) {
+       y += views::Separator::kThickness + kNewTabSeparatorGap;
+     }
+     const int button_height =
