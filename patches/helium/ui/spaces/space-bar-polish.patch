@@ -2942,24 +2942,6 @@
              should_close_this_tab = true;
            }
          }
---- a/chrome/browser/ui/startup/helium_crash_dialog_controller.cc
-+++ b/chrome/browser/ui/startup/helium_crash_dialog_controller.cc
-@@ -139,7 +139,14 @@ void MaybeShowHeliumCrashDialog(BrowserW
-     return;
-   }
- 
--  if (helium::UploadsDisabledByPolicy() ||
-+  // Helium: a development build has no crash server, so the dialog could only
-+  // delete the dumps. Keep them in Crashpad/reports to debug the crash.
-+#if defined(OFFICIAL_BUILD)
-+  constexpr bool kHasCrashServer = true;
-+#else
-+  constexpr bool kHasCrashServer = false;
-+#endif
-+  if (!kHasCrashServer || helium::UploadsDisabledByPolicy() ||
-       helium::GetCrashReportingMode() != helium::CrashReportingMode::kAsk) {
-     return;
-   }
 --- a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
 +++ b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
 @@ -13,6 +13,7 @@
