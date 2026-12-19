@@ -1,0 +1,269 @@
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -894,17 +894,11 @@ class SessionRestoreImpl : public Browse
+         // The first set of tabs is added to the existing browser.
+         browser = browser_;
+         reused_space_group_ = SavedSpaceGroup(window->extra_data);
+-        // The browser joined its window before its order was known.
+-        if (const auto order =
+-                window->extra_data.find(SpaceGroup::kOrderSessionKey);
+-            order != window->extra_data.end()) {
+-          int saved_order = -1;
+-          SpaceGroup* const space_group = SpaceGroup::From(browser_.get());
+-          if (space_group &&
+-              base::StringToInt(order->second, &saved_order)) {
+-            space_group->set_order(saved_order);
+-            PlaceSpaceByOrder(browser_.get());
+-          }
++        // The browser joined its window before its space was known.
++        if (const auto space_id =
++                window->extra_data.find(SpaceGroup::kSpaceIdSessionKey);
++            space_id != window->extra_data.end()) {
++          SetRestoredSpaceId(browser_.get(), space_id->second);
+         }
+       } else {
+ #if BUILDFLAG(IS_CHROMEOS)
+@@ -1473,6 +1467,10 @@ class SessionRestoreImpl : public Browse
+         order != extra_data.end()) {
+       base::StringToInt(order->second, &params.space_order);
+     }
++    if (const auto space_id = extra_data.find(SpaceGroup::kSpaceIdSessionKey);
++        space_id != extra_data.end()) {
++      params.space_id = space_id->second;
++    }
+     if (!params.space_group.empty() &&
+         params.space_group == reused_space_group_) {
+       params.space_window_browser = browser_.get();
+--- a/chrome/browser/sessions/session_service_base.cc
++++ b/chrome/browser/sessions/session_service_base.cc
+@@ -801,6 +801,12 @@ void SessionServiceBase::BuildCommandsFo
+               browser->GetSessionID(), SpaceGroup::kOrderSessionKey,
+               base::NumberToString(space_group->order())));
+     }
++    if (!space_group->space_id().empty()) {
++      command_storage_manager()->AppendRebuildCommand(
++          sessions::CreateAddWindowExtraDataCommand(
++              browser->GetSessionID(), SpaceGroup::kSpaceIdSessionKey,
++              space_group->space_id()));
++    }
+   }
+ 
+   if (const std::string space_theme =
+--- a/chrome/browser/ui/browser_commands.cc
++++ b/chrome/browser/ui/browser_commands.cc
+@@ -82,6 +82,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
++#include "chrome/browser/ui/spaces/space_group.h"
+ #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+ #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+ #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+@@ -1364,6 +1365,22 @@ void NewWindow(BrowserWindowInterface* b
+   }
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+ #endif  // BUILDFLAG(IS_MAC)
++  // Helium: a new window is one more view of the same spaces. It shows the
++  // space of `browser` with a new tab.
++  const SpaceGroup* const space_group = SpaceGroup::From(browser);
++  if (space_group && !space_group->space_id().empty() &&
++      !profile->IsOffTheRecord() &&
++      GetBrowserWindowCreationStatusForProfile(*profile) ==
++          BrowserWindowInterface::CreationStatus::kOk) {
++    BrowserWindowCreateParams params(*profile, /*from_user_gesture=*/true);
++    params.new_space_window = true;
++    params.space_id = space_group->space_id();
++    BrowserWindowInterface* const new_window =
++        CreateBrowserWindow(std::move(params));
++    AddTabAt(new_window, GURL(), -1, true);
++    new_window->GetWindow()->Show();
++    return;
++  }
+   NewEmptyWindow(profile->GetOriginalProfile());
+ }
+ 
+--- a/chrome/browser/ui/browser_window/public/create_browser_window.h
++++ b/chrome/browser/ui/browser_window/public/create_browser_window.h
+@@ -191,6 +191,14 @@ struct BrowserWindowCreateParams {
+   // was saved without one, see SpaceGroup::order().
+   int space_order = -1;
+ 
++  // The id of the space (see SpaceStore) that the browser shows, as a
++  // restored browser was saved with. Empty to let the window pick one.
++  std::string space_id;
++
++  // Ctrl+N: the browser gets a window of its own, which then shows every
++  // space, instead of joining an open window.
++  bool new_space_window = false;
++
+ #if BUILDFLAG(IS_CHROMEOS)
+   // If set, the browser should be created on the display given by
+   // `display_id`.
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1414,6 +1414,8 @@ source_set("browser_spaces") {
+     "//chrome/browser/ui/tabs:tab_enums",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/spaces:space_group",
++    "//chrome/browser/ui/spaces:space_store",
++    "//chrome/browser/ui/spaces:space_theme",
+     "//chrome/browser/ui/window_metadata",
+     "//chrome/common",
+     "//components/prefs",
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -231,7 +231,6 @@
+ #include "chrome/browser/ui/views/tabs/organizer/organizer_tray_view.h"
+ #include "chrome/browser/ui/views/tabs/shared/tab_strip_combo_button.h"
+ #include "chrome/browser/ui/views/tabs/vertical/space_header_view.h"
+-#include "chrome/browser/ui/views/frame/space_config.h"
+ #include "chrome/browser/ui/views/tabs/shared/tab_strip_flat_edge_button.h"
+ #include "chrome/browser/ui/views/tabs/tab.h"
+ #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
+@@ -2692,7 +2691,6 @@ void BrowserView::UpdateTitleBar() {
+   browser_widget_->UpdateWindowTitle();
+   // The header shows the name of the space, which a restore sets late.
+   SpaceHeaderView::UpdateName(browser());
+-  spaces::SaveSpaces(browser());
+   if (web_app_window_title_) {
+     CHECK(GetIsWebAppType(), base::NotFatalUntil::M162);
+     web_app_window_title_->SetText(GetWindowTitle());
+@@ -5537,8 +5535,11 @@ views::CloseRequestResult BrowserView::O
+   if (!browser_->GetTabStripModel()->empty()) {
+     // Tab strip isn't empty.  Hide the frame (so it appears to have closed
+     // immediately) and close all the tabs, allowing the renderers to shut
+-    // down. When the tab strip is empty we'll be called back again.
+-    browser_widget_->Hide();
++    // down. When the tab strip is empty we'll be called back again. Closing
++    // one space keeps the window and its other spaces on screen.
++    if (!browser_widget_->closing_one_space()) {
++      browser_widget_->Hide();
++    }
+     result = views::CloseRequestResult::kCannotClose;
+   }
+ 
+@@ -7237,7 +7238,6 @@ void BrowserView::OnSpaceThemeChanged()
+   if (browser_widget_ && IsActiveInBrowserWidget()) {
+     browser_widget_->ThemeChanged();
+   }
+-  spaces::SaveSpaces(browser());
+ }
+ 
+ void BrowserView::ActiveInBrowserWidgetChanged() {
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -39,7 +39,6 @@
+ #include "chrome/browser/ui/views/animations/tab_strip_animations.h"
+ #include "chrome/browser/ui/views/frame/browser_frame_view.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget.h"
+-#include "chrome/browser/ui/views/frame/space_config.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+ #include "chrome/browser/ui/views/frame/browser_root_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+@@ -465,9 +464,6 @@ void BrowserWidget::RemoveBrowserView(Br
+     UserChangedTheme(BrowserThemeChangeType::kBrowserTheme);
+     UpdateWindowIcon();
+   }
+-  // A space the user deleted leaves the saved spaces. A window or a browser
+-  // that closes keeps them.
+-  spaces::SaveSpaces(browser_view_->browser());
+ }
+ 
+ bool BrowserWidget::ShouldSaveWindowPlacement() const {
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -2,7 +2,6 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-#include <limits>
+ #include <memory>
+ #include <string>
+ 
+@@ -75,7 +74,9 @@ BrowserWindow::CreateBrowserWindow(Brows
+     spaces::WatchAppWidePrefs(browser->GetProfile());
+   }
+ 
+-  // A space joins the window of another browser.
++  // A space joins the window of another browser: the one it is made for, the
++  // one of its restored group, else a window that lacks its space. Ctrl+N
++  // opens a window of its own.
+   const BrowserWindowCreateParams& create_params =
+       BrowserInitState::From(browser)->create_params();
+   BrowserWindowInterface* space_window_browser =
+@@ -83,40 +84,21 @@ BrowserWindow::CreateBrowserWindow(Brows
+   if (!space_window_browser) {
+     space_window_browser = FindSpaceGroupBrowser(create_params.space_group);
+   }
+-  // A browser with no session of its own, as startup opens for each profile,
+-  // joins the window of the saved spaces. So does a restored one whose window
+-  // is gone, as when its profile was left out of the last session.
+-  if (!space_window_browser) {
+-    space_window_browser = spaces::FindSavedSpacesWindow(
+-        browser, /*restored=*/!create_params.space_group.empty());
++  if (!space_window_browser && !create_params.new_space_window) {
++    space_window_browser =
++        spaces::FindWindowToJoin(browser, create_params.space_id);
+   }
+   if (space_window_browser) {
+     auto space_view = std::make_unique<BrowserView>(browser);
+     space_view->SetSpaceGroup(std::make_unique<SpaceGroup>(
+-        *browser, SpaceGroup::From(space_window_browser)->id(),
+-        create_params.space_order));
++        *browser, SpaceGroup::From(space_window_browser)->id()));
+     BrowserView* const space_view_ptr = space_view.get();
+     BrowserWidget* const browser_widget =
+         BrowserView::GetBrowserViewForBrowser(space_window_browser)
+             ->browser_widget();
+-    // A restored space goes back to its place among the spaces restored
+-    // before it, which are in order already.
+-    const auto place = [](const BrowserWindowInterface* space) {
+-      const int order = SpaceGroup::From(space)->order();
+-      return order < 0 ? std::numeric_limits<int>::max() : order;
+-    };
+-    size_t index = 0;
+-    for (BrowserView* other : browser_widget->GetBrowserViews()) {
+-      if (place(other->browser()) <= place(browser)) {
+-        ++index;
+-      }
+-    }
+     browser_widget->AddBrowserView(std::move(space_view));
+-    browser_widget->MoveBrowserView(space_view_ptr, index);
+-    if (!create_params.space_group.empty()) {
+-      spaces::ReplaceStandInSpace(browser, space_window_browser);
+-    }
+-    spaces::ScheduleRestoreSpaces(browser);
++    spaces::OnSpaceBrowserAdded(browser, create_params.space_id,
++                                browser_widget);
+     return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
+         space_view_ptr);
+   }
+@@ -132,15 +114,15 @@ BrowserWindow::CreateBrowserWindow(Brows
+   view->SetSpaceGroup(std::make_unique<SpaceGroup>(
+       *browser,
+       create_params.space_group.empty() ? SpaceGroup::NewId()
+-                                        : create_params.space_group,
+-      create_params.space_order));
++                                        : create_params.space_group));
+   auto browser_widget = std::make_unique<BrowserWidget>(view);
+   view->set_browser_widget(std::move(browser_widget));
+   if (in_tab_dragging) {
+     view->browser_widget()->SetTabDragKind(TabDragKind::kAllTabs);
+   }
+   view->browser_widget()->InitBrowserWidget();
+-  spaces::ScheduleRestoreSpaces(browser);
++  spaces::OnSpaceBrowserAdded(browser, create_params.space_id,
++                              view->browser_widget());
+ 
+ #if BUILDFLAG(IS_MAC)
+   if (WindowFeatureController::From(view->browser())
+--- a/chrome/browser/ui/views/frame/browser_widget.h
++++ b/chrome/browser/ui/views/frame/browser_widget.h
+@@ -116,6 +116,7 @@ class BrowserWidget : public views::Widg
+   // OnCloseRequested() whether its close request is for the window.
+   void OnCloseRequested();
+   bool closing_all_spaces() const { return closing_all_spaces_; }
++  bool closing_one_space() const { return closing_one_space_; }
+ 
+   // Returns true when the window placement should be saved.
+   bool ShouldSaveWindowPlacement() const;
