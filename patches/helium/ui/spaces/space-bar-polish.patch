@@ -289,14 +289,16 @@
    // A space joins the window of another browser.
    const BrowserWindowCreateParams& create_params =
        BrowserInitState::From(browser)->create_params();
-@@ -75,14 +83,38 @@ BrowserWindow::CreateBrowserWindow(Brows
+@@ -75,14 +83,40 @@ BrowserWindow::CreateBrowserWindow(Brows
    if (!space_window_browser) {
      space_window_browser = FindSpaceGroupBrowser(create_params.space_group);
    }
 +  // A browser with no session of its own, as startup opens for each profile,
-+  // joins the window of the saved spaces. A restored one keeps its window.
-+  if (!space_window_browser && create_params.space_group.empty()) {
-+    space_window_browser = spaces::FindSavedSpacesWindow(browser);
++  // joins the window of the saved spaces. So does a restored one whose window
++  // is gone, as when its profile was left out of the last session.
++  if (!space_window_browser) {
++    space_window_browser = spaces::FindSavedSpacesWindow(
++        browser, /*restored=*/!create_params.space_group.empty());
 +  }
    if (space_window_browser) {
      auto space_view = std::make_unique<BrowserView>(browser);
@@ -332,7 +334,7 @@
      return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
          space_view_ptr);
    }
-@@ -96,14 +128,17 @@ BrowserWindow::CreateBrowserWindow(Brows
+@@ -96,14 +130,17 @@ BrowserWindow::CreateBrowserWindow(Brows
    view = new BrowserView(browser);
  #endif
    view->SetSpaceGroup(std::make_unique<SpaceGroup>(
@@ -1372,7 +1374,26 @@
        url, disposition, transition, match_selection_timestamp,
 --- a/chrome/browser/ui/spaces/BUILD.gn
 +++ b/chrome/browser/ui/spaces/BUILD.gn
-@@ -31,3 +31,10 @@ source_set("space_theme") {
+@@ -15,6 +15,18 @@ source_set("space_group") {
+   ]
+ }
+ 
++source_set("space_store") {
++  sources = [
++    "space_store.cc",
++    "space_store.h",
++  ]
++  public_deps = [ "//base" ]
++  deps = [
++    ":space_group",
++    "//components/prefs",
++  ]
++}
++
+ source_set("space_theme") {
+   sources = [
+     "space_theme.cc",
+@@ -31,3 +43,10 @@ source_set("space_theme") {
      "//ui/color",
    ]
  }
