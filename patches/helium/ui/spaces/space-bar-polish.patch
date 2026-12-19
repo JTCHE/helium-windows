@@ -1385,7 +1385,7 @@
 +}
 --- /dev/null
 +++ b/chrome/browser/ui/spaces/command_bar_state.cc
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,48 @@
 +// Copyright 2026 The Helium Authors
 +// You can use, redistribute, and/or modify this source code under
 +// the terms of the GPL-3.0 license that can be found in the LICENSE file.
@@ -1399,6 +1399,7 @@
 +// Only the focused omnibox takes input, so one browser at a time is enough.
 +const BrowserWindowInterface* g_new_tab_browser = nullptr;
 +bool g_command_bar_open = false;
++SwitchLabelFunction g_switch_label_function = nullptr;
 +
 +}  // namespace
 +
@@ -1423,10 +1424,19 @@
 +  g_command_bar_open = open;
 +}
 +
++void SetSwitchLabelFunction(SwitchLabelFunction function) {
++  g_switch_label_function = function;
++}
++
++std::u16string GetSwitchLabel(const GURL& url) {
++  return g_switch_label_function ? g_switch_label_function(url)
++                                 : std::u16string();
++}
++
 +}  // namespace spaces
 --- /dev/null
 +++ b/chrome/browser/ui/spaces/command_bar_state.h
-@@ -0,0 +1,29 @@
+@@ -0,0 +1,40 @@
 +// Copyright 2026 The Helium Authors
 +// You can use, redistribute, and/or modify this source code under
 +// the terms of the GPL-3.0 license that can be found in the LICENSE file.
@@ -1434,7 +1444,10 @@
 +#ifndef CHROME_BROWSER_UI_SPACES_COMMAND_BAR_STATE_H_
 +#define CHROME_BROWSER_UI_SPACES_COMMAND_BAR_STATE_H_
 +
++#include <string>
++
 +class BrowserWindowInterface;
++class GURL;
 +
 +namespace spaces {
 +
@@ -1452,6 +1465,14 @@
 +// sidebar. The suggestions start below it.
 +inline constexpr int kCommandBarFieldHeight = 48;
 +void SetCommandBarOpen(bool open);
++
++// The label of the button that switches to the open tab at `url`, such as
++// "Switch to ArtFX" when the tab is in another space of the window, or empty
++// to keep the usual label. The views of the window give the function, which
++// knows the spaces.
++using SwitchLabelFunction = std::u16string (*)(const GURL& url);
++void SetSwitchLabelFunction(SwitchLabelFunction function);
++std::u16string GetSwitchLabel(const GURL& url);
 +
 +}  // namespace spaces
 +
@@ -1515,7 +1536,7 @@
    bool IsNativeWindowOccluded(gfx::NativeWindow window) const override;
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/command_bar_view.cc
-@@ -0,0 +1,365 @@
+@@ -0,0 +1,401 @@
 +// Copyright 2026 The Helium Authors
 +// You can use, redistribute, and/or modify this source code under
 +// the terms of the GPL-3.0 license that can be found in the LICENSE file.
@@ -1529,13 +1550,18 @@
 +#include "base/functional/bind.h"
 +#include "base/task/sequenced_task_runner.h"
 +#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/color/chrome_color_id.h"
 +#include "chrome/browser/ui/omnibox/omnibox_controller.h"
 +#include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 +#include "chrome/browser/ui/spaces/command_bar_state.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
 +#include "chrome/browser/ui/views/chrome_layout_provider.h"
++#include "chrome/browser/ui/views/frame/browser_spaces.h"
 +#include "chrome/browser/ui/views/frame/browser_view.h"
 +#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
 +#include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
++#include "content/public/browser/web_contents.h"
 +#include "ui/base/metadata/metadata_impl_macros.h"
 +#include "ui/color/color_id.h"
 +#include "ui/compositor/layer.h"
@@ -1546,6 +1572,7 @@
 +#include "ui/views/bubble/bubble_border.h"
 +#include "ui/views/layout/box_layout.h"
 +#include "ui/views/view_class_properties.h"
++#include "url/gurl.h"
 +
 +namespace {
 +
@@ -1566,6 +1593,28 @@
 +// The room the suggestions take below the bar, kept free above the bottom of
 +// the page when the window is short.
 +constexpr int kSuggestionsRoom = 360;
++
++// The label of the button that switches to the open tab at `url`: the name of
++// the other space of the window that holds it, if one does.
++std::u16string SwitchLabelForUrl(const GURL& url) {
++  BrowserWindowInterface* const current =
++      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
++  if (!current) {
++    return std::u16string();
++  }
++  for (BrowserWindowInterface* const space : spaces::GetSpaces(current)) {
++    if (space == current) {
++      continue;
++    }
++    TabStripModel* const tabs = space->GetTabStripModel();
++    for (int index = 0; index < tabs->count(); ++index) {
++      if (tabs->GetWebContentsAt(index)->GetLastCommittedURL() == url) {
++        return u"Switch to " + spaces::GetSpaceName(space);
++      }
++    }
++  }
++  return std::u16string();
++}
 +
 +}  // namespace
 +
@@ -1591,6 +1640,7 @@
 +
 +CommandBarView::CommandBarView(BrowserView* browser_view)
 +    : browser_view_(browser_view) {
++  spaces::SetSwitchLabelFunction(&SwitchLabelForUrl);
 +  SetVisible(false);
 +  // The bar floats over the page, which a layer of its own lets it do.
 +  SetPaintToLayer();
@@ -1691,6 +1741,9 @@
 +    OmniboxViewViews* const field = owned->omnibox_view();
 +    home_font_list_ = field->GetFontList();
 +    field->SetFontList(home_font_list_->DeriveWithSizeDelta(kFontSizeDelta));
++    // A selected completion reads as a quiet highlight, as a picked row does.
++    field->SetSelectionBackgroundColorId(kColorOmniboxResultsBackgroundSelected);
++    field->SetSelectionTextColorId(kColorOmniboxText);
 +    AddChildView(std::move(owned));
 +    spaces::SetCommandBarOpen(true);
 +    field->InstallPlaceholderText();
@@ -1730,6 +1783,10 @@
 +    owned->omnibox_view()->SetFontList(*home_font_list_);
 +    home_font_list_.reset();
 +  }
++  owned->omnibox_view()->SetSelectionBackgroundColorId(
++      kColorOmniboxSelectionBackground);
++  owned->omnibox_view()->SetSelectionTextColorId(
++      kColorOmniboxSelectionForeground);
 +  owned->omnibox_view()->InstallPlaceholderText();
 +  if (home_margins_) {
 +    owned->SetProperty(views::kMarginsKey, *home_margins_);
@@ -2463,11 +2520,11 @@
 -      matches_.push_back(CreateOpenTabMatch(adjusted_input, open_tab.title, url,
 -                                            score, template_url));
 +      if (!adjusted_input.in_keyword_mode()) {
-+        // Outside the @tabs scope, open tabs rank below what is typed and
-+        // its completions, and above most history, in the order of their
-+        // scores.
-+        constexpr int kUnscopedLowest = 900;
-+        constexpr int kUnscopedRange = 300;
++        // Outside the @tabs scope, open tabs rank above history: going back
++        // to a tab beats opening it again. Commands whose name starts with
++        // what is typed still come first.
++        constexpr int kUnscopedLowest = 1400;
++        constexpr int kUnscopedRange = 49;
 +        constexpr int kMaxScore = 100 * 100;
 +        score = kUnscopedLowest + score * kUnscopedRange / kMaxScore;
 +      }
@@ -2720,7 +2777,7 @@
  int OmniboxMatchCellView::GetRowHeight() {
 +  // The command bar shows its suggestions large, as rows to pick from.
 +  if (spaces::IsCommandBarOpen()) {
-+    return 40;
++    return 44;
 +  }
    // Spacious density uses the upstream row height.
    return IsSpaciousUiDensity() ? 40 : 28;
@@ -2811,7 +2868,19 @@
  #include "chrome/browser/ui/layout_constants.h"
  #include "chrome/browser/ui/ui_features.h"
  #include "chrome/browser/ui/views/chrome_layout_provider.h"
-@@ -312,10 +313,15 @@ void RoundedOmniboxResultsFrame::OnBefor
+@@ -26,9 +27,11 @@
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/base/pointer/touch_ui_controller.h"
++#include "ui/color/color_id.h"
+ #include "ui/compositor/layer.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/views/bubble/bubble_border.h"
++#include "ui/views/border.h"
+ #include "ui/views/layout/layout_provider.h"
+ #include "ui/views/metadata/view_factory.h"
+ #include "ui/views/view_utils.h"
+@@ -312,10 +315,15 @@ void RoundedOmniboxResultsFrame::OnBefor
  
  // static
  int RoundedOmniboxResultsFrame::GetNonResultSectionHeight(bool include_cutout) {
@@ -2831,3 +2900,227 @@
  }
  
  // static
+@@ -410,6 +418,13 @@ void RoundedOmniboxResultsFrame::Layout(
+     return;
+   }
+   results_bounds.Inset(GetContentInsets());
++  // In the command bar, a hairline parts the field from the suggestions.
++  if (spaces::IsCommandBarOpen()) {
++    contents_->SetBorder(views::CreateSolidSidedBorder(
++        gfx::Insets::TLBR(1, 0, 0, 0), ui::kColorSeparator));
++  } else if (contents_->GetBorder()) {
++    contents_->SetBorder(nullptr);
++  }
+ 
+   // Align webview horizontal bounds and positioning with the outer view.
+   results_bounds.set_x(0);
+--- a/components/omnibox/browser/autocomplete_match.cc
++++ b/components/omnibox/browser/autocomplete_match.cc
+@@ -1730,8 +1730,9 @@ int AutocompleteMatch::GetSortingOrder()
+     return 3;
+   }
+ 
+-  // Group boosted shortcuts above searches.
+-  if (shortcut_boosted) {
++  // Group boosted shortcuts above searches. Helium: so are open tabs, as
++  // going back to a tab beats a new search.
++  if (shortcut_boosted || type == omnibox::AutocompleteMatchType::kOpenTab) {
+     return 2;
+   }
+ 
+--- a/chrome/browser/ui/navigator/browser_navigator.cc
++++ b/chrome/browser/ui/navigator/browser_navigator.cc
+@@ -1321,7 +1321,10 @@ base::WeakPtr<content::NavigationHandle>
+                    url::kAboutBlankURL)) {
+             // Blur location bar before state save in ActivateTabAt() below.
+             params->source_contents->Focus();
+-          } else {
++          } else if (params->browser == source_browser || !source_browser ||
++                     source_browser->GetTabStripModel()->count() > 1) {
++            // Helium: the last tab of another space stays, or the switch
++            // would close that space.
+             should_close_this_tab = true;
+           }
+         }
+--- a/chrome/browser/ui/startup/helium_crash_dialog_controller.cc
++++ b/chrome/browser/ui/startup/helium_crash_dialog_controller.cc
+@@ -139,7 +139,14 @@ void MaybeShowHeliumCrashDialog(BrowserW
+     return;
+   }
+ 
+-  if (helium::UploadsDisabledByPolicy() ||
++  // Helium: a development build has no crash server, so the dialog could only
++  // delete the dumps. Keep them in Crashpad/reports to debug the crash.
++#if defined(OFFICIAL_BUILD)
++  constexpr bool kHasCrashServer = true;
++#else
++  constexpr bool kHasCrashServer = false;
++#endif
++  if (!kHasCrashServer || helium::UploadsDisabledByPolicy() ||
+       helium::GetCrashReportingMode() != helium::CrashReportingMode::kAsk) {
+     return;
+   }
+--- a/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_suggestion_button_row_view.cc
+@@ -13,6 +13,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+ #include "chrome/browser/ui/omnibox/omnibox_theme.h"
++#include "chrome/browser/ui/spaces/command_bar_state.h"
+ #include "chrome/browser/ui/views/chrome_layout_provider.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_util.h"
+@@ -369,7 +370,11 @@ class OmniboxSuggestionRowButton : publi
+               GetLayoutConstant(LayoutConstant::kLocationBarIconSize)));
+     }
+     SetEnabledTextColors(color_provider->GetColor(
+-        selected ? kColorOmniboxResultsTextSelected : kColorOmniboxText));
++        spaces::IsCommandBarOpen()
++            ? (selected ? kColorOmniboxResultsTextDimmedSelected
++                        : kColorOmniboxResultsTextDimmed)
++            : (selected ? kColorOmniboxResultsTextSelected
++                        : kColorOmniboxText)));
+     ConfigureInkDropForRefresh2023(
+         this,
+         /*hover_color_id=*/
+@@ -384,8 +389,11 @@ class OmniboxSuggestionRowButton : publi
+ 
+   void UpdateBackgroundColor() override {
+     const auto* const color_provider = GetColorProvider();
+-    const SkColor stroke_color =
+-        color_provider->GetColor(kColorOmniboxResultsButtonBorder);
++    // In the command bar the button is quiet text on the row, with no
++    // outline: its hover shows it is a button. The fill stays, for the text.
++    const SkColor stroke_color = color_provider->GetColor(
++        spaces::IsCommandBarOpen() ? GetOmniboxBackgroundColorId(theme_state_)
++                                   : kColorOmniboxResultsButtonBorder);
+     const SkColor fill_color =
+         color_provider->GetColor(GetOmniboxBackgroundColorId(theme_state_));
+     SetBackground(CreateBackgroundFromPainter(
+@@ -556,7 +564,17 @@ void OmniboxSuggestionButtonRowView::Upd
+       const OmniboxAction* action =
+           match().actions[action_button->selection().action_index].get();
+       const auto label_strings = action->GetLabelStrings();
+-      action_button->SetText(label_strings.hint);
++      std::u16string label = label_strings.hint;
++      if (spaces::IsCommandBarOpen() &&
++          action->ActionId() == OmniboxActionId::TAB_SWITCH) {
++        // A tab in another space says where the switch goes.
++        const std::u16string space_label =
++            spaces::GetSwitchLabel(match().destination_url);
++        if (!space_label.empty()) {
++          label = space_label;
++        }
++      }
++      action_button->SetText(label);
+       action_button->SetTooltipText(label_strings.suggestion_contents);
+       action_button->GetViewAccessibility().SetName(
+           label_strings.accessibility_hint);
+--- a/chrome/browser/ui/views/omnibox/omnibox_text_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_text_view.cc
+@@ -14,6 +14,7 @@
+ #include "base/memory/safety_checks.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/spaces/command_bar_state.h"
+ #include "chrome/browser/ui/omnibox/omnibox_theme.h"
+ #include "chrome/browser/ui/views/chrome_typography.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+@@ -192,6 +193,11 @@ void OmniboxTextView::ReapplyStyling() {
+         selected ? kColorOmniboxResultsTextSelected : kColorOmniboxText;
+     if ((*cached_classifications_)[i].style & ACMatchClassification::URL) {
+       id = selected ? kColorOmniboxResultsUrlSelected : kColorOmniboxResultsUrl;
++      if (spaces::IsCommandBarOpen()) {
++        // The command bar shows addresses as quiet text, not as links.
++        id = selected ? kColorOmniboxResultsTextDimmedSelected
++                      : kColorOmniboxResultsTextDimmed;
++      }
+       render_text_->SetDirectionalityMode(gfx::DIRECTIONALITY_AS_URL);
+     } else if ((*cached_classifications_)[i].style &
+                ACMatchClassification::DIM) {
+--- a/chrome/browser/ui/views/tabs/common/tab_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_view.cc
+@@ -597,7 +597,10 @@ void TabView::Layout(PassKey) {
+ }
+ 
+ bool TabView::OnKeyPressed(const ui::KeyEvent& event) {
+-  CHECK(collection_node_);
++  // Helium: a closing tab animates out without its node; ignore its input.
++  if (!collection_node_) {
++    return false;
++  }
+ 
+ #if BUILDFLAG(IS_MAC)
+   if (event.key_code() == ui::VKEY_RETURN && event.IsControlDown()) {
+@@ -663,7 +666,10 @@ bool TabView::OnKeyPressed(const ui::Key
+ }
+ 
+ bool TabView::OnKeyReleased(const ui::KeyEvent& event) {
+-  CHECK(collection_node_);
++  // Helium: a closing tab animates out without its node; ignore its input.
++  if (!collection_node_) {
++    return false;
++  }
+ 
+   if (event.key_code() == ui::VKEY_SPACE && !selected_) {
+     collection_node_->GetController()->SelectTab(GetTabInterface(),
+@@ -674,7 +680,10 @@ bool TabView::OnKeyReleased(const ui::Ke
+ }
+ 
+ bool TabView::OnMousePressed(const ui::MouseEvent& event) {
+-  CHECK(collection_node_);
++  // Helium: a closing tab animates out without its node; ignore its input.
++  if (!collection_node_) {
++    return false;
++  }
+ 
+   auto* controller = collection_node_->GetController();
+   shift_pressed_on_mouse_down_ = event.IsShiftDown();
+@@ -725,7 +734,10 @@ bool TabView::OnMousePressed(const ui::M
+ }
+ 
+ void TabView::OnMouseReleased(const ui::MouseEvent& event) {
+-  CHECK(collection_node_);
++  // Helium: a closing tab animates out without its node; ignore its input.
++  if (!collection_node_) {
++    return;
++  }
+ 
+   auto* controller = collection_node_->GetController();
+   base::WeakPtr<TabView> self = weak_ptr_factory_.GetWeakPtr();
+@@ -764,7 +776,10 @@ void TabView::OnMouseMoved(const ui::Mou
+ }
+ 
+ void TabView::OnMouseEntered(const ui::MouseEvent& event) {
+-  CHECK(collection_node_);
++  // Helium: a closing tab animates out without its node; ignore its input.
++  if (!collection_node_) {
++    return;
++  }
+   UpdateHoverCard(this, HoverCardUpdateType::kHover);
+ 
+   // Hover state is handled by the parent if it is split.
+@@ -781,7 +796,10 @@ void TabView::OnMouseEntered(const ui::M
+ }
+ 
+ void TabView::OnMouseExited(const ui::MouseEvent& event) {
+-  CHECK(collection_node_);
++  // Helium: a closing tab animates out without its node; ignore its input.
++  if (!collection_node_) {
++    return;
++  }
+ 
+   // Hover state is handled by the parent if it is split.
+   if (split_) {
+@@ -804,7 +822,10 @@ bool TabView::OnMouseDragged(const ui::M
+ }
+ 
+ void TabView::OnGestureEvent(ui::GestureEvent* event) {
+-  CHECK(collection_node_);
++  // Helium: a closing tab animates out without its node; ignore its input.
++  if (!collection_node_) {
++    return;
++  }
+   UpdateHoverCard(nullptr, HoverCardUpdateType::kEvent);
+ 
+   auto* controller = collection_node_->GetController();
