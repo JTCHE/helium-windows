@@ -1,0 +1,170 @@
+--- a/chrome/browser/ui/views/session_crashed_bubble_view.cc
++++ b/chrome/browser/ui/views/session_crashed_bubble_view.cc
+@@ -65,6 +65,13 @@ namespace {
+ 
+ views::BubbleDialogDelegate* g_instance_for_test = nullptr;
+ 
++class SessionCrashedBubbleDelegate;
++
++// The bubble on screen. Spaces of several profiles share one window, so a
++// second profile that also crashed joins this bubble instead of stacking a
++// second one on top of it.
++SessionCrashedBubbleDelegate* g_open_delegate = nullptr;
++
+ enum SessionCrashedBubbleHistogramValue {
+   SESSION_CRASHED_BUBBLE_SHOWN,
+   SESSION_CRASHED_BUBBLE_ERROR,
+@@ -101,6 +108,36 @@ void OpenUmaLink(BrowserWindowInterface*
+ 
+ DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kUmaConsentCheckboxId);
+ 
++// A helper class that listens to browser removal event.
++class BrowserRemovalObserver : public BrowserCollectionObserver {
++ public:
++  explicit BrowserRemovalObserver(BrowserWindowInterface* browser)
++      : browser_(browser) {
++    CHECK(browser_, base::NotFatalUntil::M162);
++    browser_collection_observation_.Observe(
++        GlobalBrowserCollection::GetInstance());
++  }
++
++  BrowserRemovalObserver(const BrowserRemovalObserver&) = delete;
++  BrowserRemovalObserver& operator=(const BrowserRemovalObserver&) = delete;
++
++  ~BrowserRemovalObserver() override = default;
++
++  // BrowserCollectionObserver:
++  void OnBrowserClosed(BrowserWindowInterface* browser) override {
++    if (browser == browser_) {
++      browser_ = nullptr;
++    }
++  }
++
++  BrowserWindowInterface* browser() const { return browser_; }
++
++ private:
++  raw_ptr<BrowserWindowInterface> browser_;
++  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
++      browser_collection_observation_{this};
++};
++
+ class SessionCrashedBubbleDelegate : public ui::DialogModelDelegate {
+  public:
+   explicit SessionCrashedBubbleDelegate(Profile* profile) {
+@@ -110,7 +147,10 @@ class SessionCrashedBubbleDelegate : pub
+     }
+   }
+ 
+-  ~SessionCrashedBubbleDelegate() override { g_instance_for_test = nullptr; }
++  ~SessionCrashedBubbleDelegate() override;
++
++  // Restore also restores `browser`, whose profile crashed too.
++  void Join(BrowserWindowInterface* browser);
+ 
+   void OpenStartupPages(BrowserWindowInterface* browser) {
+     if (RejectActionIfBrowserClosing(browser)) {
+@@ -144,12 +184,17 @@ class SessionCrashedBubbleDelegate : pub
+     // won't wait for restore to complete.
+     std::unique_ptr<ExitTypeService::CrashedLock> lock =
+         std::move(crashed_lock_);
++    std::vector<std::unique_ptr<ExitTypeService::CrashedLock>> joined_locks =
++        std::move(joined_locks_);
++    std::vector<std::unique_ptr<BrowserRemovalObserver>> joined_browsers =
++        std::move(joined_browsers_);
+     dialog_model()->host()->Close();
+ 
+     RecordBubbleHistogramValue(SESSION_CRASHED_BUBBLE_RESTORED);
+     // Restoring tabs has side effects, so it's preferable to do it after the
+     // bubble was closed.
+     SessionRestore::RestoreSessionAfterCrash(browser);
++    RestoreJoined(joined_browsers);
+   }
+ 
+   void MaybeEnableUma() {
+@@ -182,39 +227,42 @@ class SessionCrashedBubbleDelegate : pub
+     return true;
+   }
+ 
++  static void RestoreJoined(
++      const std::vector<std::unique_ptr<BrowserRemovalObserver>>& joined);
++
+   bool ignored_ = true;
+   std::unique_ptr<ExitTypeService::CrashedLock> crashed_lock_;
++  std::vector<std::unique_ptr<ExitTypeService::CrashedLock>> joined_locks_;
++  std::vector<std::unique_ptr<BrowserRemovalObserver>> joined_browsers_;
+ };
+ 
+-// A helper class that listens to browser removal event.
+-class BrowserRemovalObserver : public BrowserCollectionObserver {
+- public:
+-  explicit BrowserRemovalObserver(BrowserWindowInterface* browser)
+-      : browser_(browser) {
+-    CHECK(browser_, base::NotFatalUntil::M162);
+-    browser_collection_observation_.Observe(
+-        GlobalBrowserCollection::GetInstance());
++SessionCrashedBubbleDelegate::~SessionCrashedBubbleDelegate() {
++  g_instance_for_test = nullptr;
++  if (g_open_delegate == this) {
++    g_open_delegate = nullptr;
+   }
++}
+ 
+-  BrowserRemovalObserver(const BrowserRemovalObserver&) = delete;
+-  BrowserRemovalObserver& operator=(const BrowserRemovalObserver&) = delete;
+-
+-  ~BrowserRemovalObserver() override = default;
++void SessionCrashedBubbleDelegate::Join(BrowserWindowInterface* browser) {
++  if (ExitTypeService* exit_type_service =
++          ExitTypeService::GetInstanceForProfile(browser->GetProfile())) {
++    joined_locks_.push_back(exit_type_service->CreateCrashedLock());
++  }
++  joined_browsers_.push_back(std::make_unique<BrowserRemovalObserver>(browser));
++}
+ 
+-  // BrowserCollectionObserver:
+-  void OnBrowserClosed(BrowserWindowInterface* browser) override {
+-    if (browser == browser_) {
+-      browser_ = nullptr;
++// static
++void SessionCrashedBubbleDelegate::RestoreJoined(
++    const std::vector<std::unique_ptr<BrowserRemovalObserver>>& joined) {
++  for (const std::unique_ptr<BrowserRemovalObserver>& observer : joined) {
++    BrowserWindowInterface* const joined_browser = observer->browser();
++    if (!joined_browser || joined_browser->IsDeleteScheduled() ||
++        browser_shutdown::HasShutdownStarted()) {
++      continue;
+     }
++    SessionRestore::RestoreSessionAfterCrash(joined_browser);
+   }
+-
+-  BrowserWindowInterface* browser() const { return browser_; }
+-
+- private:
+-  raw_ptr<BrowserWindowInterface> browser_;
+-  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
+-      browser_collection_observation_{this};
+-};
++}
+ 
+ views::BubbleDialogDelegate* ShowBubbleImpl(BrowserWindowInterface* browser,
+                                             bool uma_opted_in_already,
+@@ -226,6 +274,11 @@ views::BubbleDialogDelegate* ShowBubbleI
+     return nullptr;
+   }
+ 
++  if (g_open_delegate) {
++    g_open_delegate->Join(browser);
++    return nullptr;
++  }
++
+   auto* control = browser_view->toolbar_button_provider()->GetAppMenuControl();
+   views::BubbleAnchor anchor =
+       control ? control->GetAnchor() : views::BubbleAnchor();
+@@ -233,6 +286,7 @@ views::BubbleDialogDelegate* ShowBubbleI
+   auto bubble_delegate_unique =
+       std::make_unique<SessionCrashedBubbleDelegate>(browser->GetProfile());
+   SessionCrashedBubbleDelegate* bubble_delegate = bubble_delegate_unique.get();
++  g_open_delegate = bubble_delegate;
+ 
+   ui::DialogModel::Builder dialog_builder(std::move(bubble_delegate_unique));
+   dialog_builder

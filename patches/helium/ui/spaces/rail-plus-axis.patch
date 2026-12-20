@@ -1,0 +1,27 @@
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+@@ -28,11 +28,13 @@ constexpr int kTabButtonCenterInset = 15
+ gfx::Insets GetSpacesMargins(bool narrow) {
+   const int padding =
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+-  if (narrow) {
+-    return gfx::Insets::TLBR(0, padding, padding, 0);
+-  }
++  // The buttons centre on the axis of the tab icons, in the rail as in the
++  // open sidebar.
+   const int side_inset =
+       padding + kTabButtonCenterInset - SpaceSwitcher::GetButtonSize() / 2;
++  if (narrow) {
++    return gfx::Insets::TLBR(0, side_inset, padding, 0);
++  }
+   return gfx::Insets::TLBR(0, side_inset, SpaceSwitcher::kBarInset,
+                            side_inset);
+ }
+@@ -118,6 +120,7 @@ void VerticalTabStripBottomContainer::Up
+       views::BoxLayout::MainAxisAlignment::kStart);
+   space_switcher_->SetProperty(views::kMarginsKey,
+                                GetSpacesMargins(narrow));
++  space_switcher_->SetNarrow(narrow);
+ }
+ 
+ BEGIN_METADATA(VerticalTabStripBottomContainer)

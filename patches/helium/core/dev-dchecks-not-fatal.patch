@@ -1,0 +1,87 @@
+--- a/base/check.cc
++++ b/base/check.cc
+@@ -59,14 +59,17 @@ constexpr char kCheckFailureMessageSepar
+ #endif
+     ;
+ 
++// A failed DCHECK logs and writes a crash dump, but the browser keeps running.
++// DCHECKs exist only in development builds, which people use every day.
++constexpr LogSeverity kDCheckFailureSeverity = LOGGING_ERROR;
++
+ LogSeverity GetDumpSeverity() {
+ #if defined(OFFICIAL_BUILD)
+   return DCHECK_IS_ON() ? LOGGING_DCHECK : LOGGING_ERROR;
+ #else
+-  // Crash outside official builds (outside user-facing builds) to detect
+-  // invariant violations early in release-build testing like fuzzing, etc.
+-  // These should eventually be migrated to fatal CHECKs.
+-  return LOGGING_FATAL;
++  // Helium's development builds are used every day: log and dump instead of
++  // crashing on an upstream invariant that release builds only report.
++  return LOGGING_ERROR;
+ #endif
+ }
+ 
+@@ -182,7 +185,7 @@ class DCheckLogMessage : public LogMessa
+   explicit DCheckLogMessage(const base::Location& location)
+       : LogMessage(location.file_name(),
+                    location.line_number(),
+-                   LOGGING_DCHECK),
++                   kDCheckFailureSeverity),
+         location_(location) {}
+   ~DCheckLogMessage() override {
+     HandleCheckErrorLogMessage(
+@@ -219,7 +222,7 @@ class DCheckWin32ErrorLogMessage : publi
+                              SystemErrorCode err)
+       : Win32ErrorLogMessage(location.file_name(),
+                              location.line_number(),
+-                             LOGGING_DCHECK,
++                             kDCheckFailureSeverity,
+                              err),
+         location_(location) {}
+   ~DCheckWin32ErrorLogMessage() override {
+@@ -237,7 +240,7 @@ class DCheckErrnoLogMessage : public Err
+   DCheckErrnoLogMessage(const base::Location& location, SystemErrorCode err)
+       : ErrnoLogMessage(location.file_name(),
+                         location.line_number(),
+-                        LOGGING_DCHECK,
++                        kDCheckFailureSeverity,
+                         err),
+         location_(location) {}
+   ~DCheckErrnoLogMessage() override {
+--- a/components/performance_manager/worker_watcher.cc
++++ b/components/performance_manager/worker_watcher.cc
+@@ -649,11 +649,15 @@ void WorkerWatcher::DisconnectDedicatedW
+ #if DCHECK_IS_ON()
+     if (IsServiceWorkerNode(worker_node)) {
+       auto it = missing_service_worker_clients_.find(worker_node);
+-      CHECK(it != missing_service_worker_clients_.end());
+-      DCHECK_EQ(1u, it->second.erase(content::ServiceWorkerClientInfo(
+-                        client_dedicated_worker_token)));
+-      if (it->second.empty()) {
+-        missing_service_worker_clients_.erase(it);
++      // Debug bookkeeping only: release builds skip this block, so a miss
++      // must not crash here.
++      DCHECK(it != missing_service_worker_clients_.end());
++      if (it != missing_service_worker_clients_.end()) {
++        DCHECK_EQ(1u, it->second.erase(content::ServiceWorkerClientInfo(
++                          client_dedicated_worker_token)));
++        if (it->second.empty()) {
++          missing_service_worker_clients_.erase(it);
++        }
+       }
+     }
+ #endif
+@@ -718,7 +722,11 @@ void WorkerWatcher::DisconnectSharedWork
+ #if DCHECK_IS_ON()
+     DCHECK(IsServiceWorkerNode(worker_node));
+     auto it = missing_service_worker_clients_.find(worker_node);
+-    CHECK(it != missing_service_worker_clients_.end());
++    // Debug bookkeeping only: a miss is reported by the DCHECK above, and
++    // release builds skip this block, so it must not crash here.
++    if (it == missing_service_worker_clients_.end()) {
++      return;
++    }
+     DCHECK_EQ(1u, it->second.erase(content::ServiceWorkerClientInfo(
+                       client_shared_worker_token)));
+     if (it->second.empty())

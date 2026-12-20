@@ -1,0 +1,43 @@
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -274,6 +274,7 @@ void VerticalTabStripRegionView::OnAnima
+       if (motion == TabStripAnimations::kCollapseOnHover &&
+           !is_expanded_on_hover_) {
+         SetNarrowLayout(state_controller_->IsCollapsed());
++        shadow_frame_->SetShadowVisible(false);
+       }
+       InvalidateLayout();
+       break;
+@@ -920,6 +921,7 @@ std::unique_ptr<views::View> VerticalTab
+   omnibox_tab_helper_observation_.Reset();
+   ResetExpandOnHoverTimers();
+   is_expanded_on_hover_ = false;
++  shadow_frame_->SetShadowVisible(false);
+   return BaseTabStripRegionView::RemoveTabStripView(view);
+ }
+ 
+@@ -1108,6 +1110,11 @@ void VerticalTabStripRegionView::UpdateE
+       !state_controller_->IsCollapsed()) {
+     ResetExpandOnHoverTimers();
+     is_expanded_on_hover_ = false;
++    // Docked, the sidebar is part of the window: no shadow.
++    // The constructor checks the state before the shadow exists.
++    if (shadow_frame_) {
++      shadow_frame_->SetShadowVisible(false);
++    }
+     return;
+   }
+ 
+@@ -1271,9 +1278,11 @@ void VerticalTabStripRegionView::ResetEx
+ void VerticalTabStripRegionView::AnimateExpandOnHover(bool expand) {
+   is_expanded_on_hover_ = expand;
+   ResetExpandOnHoverTimers();
+-  // The wide layout shows as the sidebar starts to open.
++  // The wide layout shows as the sidebar starts to open, and the peek lies
++  // over the page with a shadow, so it reads as a layer that will go away.
+   if (expand) {
+     SetNarrowLayout(false);
++    shadow_frame_->SetShadowVisible(true);
+   }
+ 
+   if (expand) {
