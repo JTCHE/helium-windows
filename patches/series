@@ -29,3 +29,4 @@ helium/ui/spaces/peek-shadow.patch
 helium/ui/spaces/rail-plus-axis.patch
 helium/ui/spaces/one-crash-bubble.patch
 helium/core/dev-dchecks-not-fatal.patch
+helium/ui/spaces/command-bar-round-4.patch

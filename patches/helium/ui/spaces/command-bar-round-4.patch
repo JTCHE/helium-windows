@@ -1,0 +1,73 @@
+--- a/components/omnibox/browser/open_tab_provider.cc
++++ b/components/omnibox/browser/open_tab_provider.cc
+@@ -252,9 +252,28 @@ void OpenTabProvider::Start(const Autoco
+         constexpr int kMaxScore = 100 * 100;
+         score = kUnscopedLowest + score * kUnscopedRange / kMaxScore;
+       }
++      // A tab whose title starts with what is typed is the top match,
++      // completed inline, as a command is: Enter goes back to it. Any other
++      // tab ranks below what is typed.
++      const std::u16string typed = std::u16string(base::TrimWhitespace(
++          adjusted_input.text(), base::TrimPositions::TRIM_LEADING));
++      constexpr size_t kLeastTypedForTop = 3;
++      const bool starts_title =
++          !adjusted_input.in_keyword_mode() &&
++          typed.size() >= kLeastTypedForTop &&
++          !adjusted_input.prevent_inline_autocomplete() &&
++          base::i18n::ToLower(open_tab.title)
++              .starts_with(base::i18n::ToLower(typed));
++      if (starts_title) {
++        constexpr int kTitleStartScore = 1440;
++        score = kTitleStartScore;
++      }
+       AutocompleteMatch match = CreateOpenTabMatch(
+           adjusted_input, open_tab.title, url, score, template_url);
+-      if (!adjusted_input.in_keyword_mode()) {
++      if (starts_title) {
++        match.fill_into_edit = typed + open_tab.title.substr(typed.size());
++        match.inline_autocompletion = open_tab.title.substr(typed.size());
++      } else if (!adjusted_input.in_keyword_mode()) {
+         // Enter still runs what is typed.
+         match.allowed_to_be_default_match = false;
+       }
+--- a/chrome/browser/ui/omnibox/omnibox_edit_model.cc
++++ b/chrome/browser/ui/omnibox/omnibox_edit_model.cc
+@@ -41,6 +41,7 @@
+ #include "chrome/browser/ui/omnibox/omnibox_popup_state_manager.h"
+ #include "chrome/browser/ui/omnibox/omnibox_popup_view.h"
+ #include "chrome/browser/ui/omnibox/omnibox_view.h"
++#include "chrome/browser/ui/spaces/command_bar_state.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/webui_url_constants.h"
+ #include "chrome/grit/theme_resources.h"
+@@ -2350,8 +2351,13 @@ void OmniboxEditModel::UpdatePopupSelect
+ 
+   // Reset selection.
+   const OmniboxPopupSelection old_selection = popup_selection_;
++  // The command bar keeps a row chosen even when nothing is typed, so Enter
++  // opens the first row: the most recent tab.
++  const bool first_row_chosen =
++      result.default_match() ||
++      (spaces::IsCommandBarOpen() && !result.empty() && user_text_.empty());
+   popup_selection_ = OmniboxPopupSelection(
+-      result.default_match() ? 0 : OmniboxPopupSelection::kNoMatch,
++      first_row_chosen ? 0 : OmniboxPopupSelection::kNoMatch,
+       OmniboxPopupSelection::LineState::kNormal);
+ 
+   // If the AI button was previously focused and the selection state changed,
+--- a/chrome/browser/ui/views/omnibox/omnibox_result_view.cc
++++ b/chrome/browser/ui/views/omnibox/omnibox_result_view.cc
+@@ -350,6 +350,13 @@ std::unique_ptr<views::Background> Omnib
+         /*for_border_thickness=*/0);
+   }
+ 
++  // The command bar marks its chosen row as the rest of Helium marks a
++  // selection: a tonal fill that stands out from the panel.
++  if (spaces::IsCommandBarOpen() &&
++      part_state == OmniboxPartState::SELECTED) {
++    return views::CreateRoundedRectBackground(ui::kColorSysTonalContainer,
++                                              kIPHBackgroundBorderRadius);
++  }
+   return views::CreateRoundedRectBackground(
+       GetOmniboxBackgroundColorId(part_state),
+           kIPHBackgroundBorderRadius);
