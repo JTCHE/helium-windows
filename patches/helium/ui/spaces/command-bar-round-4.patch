@@ -71,3 +71,77 @@
    return views::CreateRoundedRectBackground(
        GetOmniboxBackgroundColorId(part_state),
            kIPHBackgroundBorderRadius);
+--- a/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
++++ b/chrome/browser/autocomplete/chrome_autocomplete_provider_client.cc
+@@ -55,6 +55,7 @@
+ #include "chrome/browser/ui/lens/lens_overlay_entry_point_controller.h"
+ #include "chrome/browser/ui/omnibox/omnibox_pedal_implementations.h"
+ #include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
++#include "chrome/browser/ui/spaces/command_bar_state.h"
+ #include "chrome/common/chrome_features.h"
+ #include "chrome/common/pref_names.h"
+ #include "chrome/common/url_constants.h"
+@@ -827,6 +828,8 @@ ChromeAutocompleteProviderClient::GetBro
+     const char16_t* name;
+     // A constant table of static icons: nothing here can dangle.
+     RAW_PTR_EXCLUSION const gfx::VectorIcon* icon;
++    // Acts on the page: has no target on a new tab page.
++    bool on_page = false;
+   };
+   // ponytail: English names; move them to the string resources to translate.
+   static constexpr NamedCommand kCommands[] = {
+@@ -837,7 +840,7 @@ ChromeAutocompleteProviderClient::GetBro
+       {IDC_SHOW_BOOKMARK_MANAGER, u"Bookmarks", &vector_icons::kStarFilledIcon},
+       {IDC_SHOW_PASSWORD_MANAGER, u"Passwords", &vector_icons::kPasswordManagerIcon},
+       {IDC_CLEAR_BROWSING_DATA, u"Clear Browsing Data", &vector_icons::kHistoryIcon},
+-      {IDC_COPY_URL, u"Copy URL", &vector_icons::kContentCopyIcon},
++      {IDC_COPY_URL, u"Copy URL", &vector_icons::kContentCopyIcon, true},
+       {IDC_NEW_WINDOW, u"New Window", &vector_icons::kOpenInNewFlippableIcon},
+       {IDC_NEW_INCOGNITO_WINDOW, u"New Incognito Window", &vector_icons::kOpenInNewFlippableIcon},
+       {IDC_NEW_SPACE, u"New Space", &vector_icons::kAdd2Icon},
+@@ -846,19 +849,28 @@ ChromeAutocompleteProviderClient::GetBro
+       {IDC_RESTORE_TAB, u"Reopen Closed Tab", &vector_icons::kUndoIcon},
+       {IDC_DUPLICATE_TAB, u"Duplicate Tab", &vector_icons::kContentCopyIcon},
+       {IDC_CLOSE_TAB, u"Close Tab", &vector_icons::kCloseIcon},
+-      {IDC_BOOKMARK_THIS_TAB, u"Bookmark This Tab", &vector_icons::kStarFilledIcon},
++      {IDC_BOOKMARK_THIS_TAB, u"Bookmark This Tab", &vector_icons::kStarFilledIcon, true},
+       {IDC_RELOAD, u"Reload", &vector_icons::kRefreshIcon},
+-      {IDC_FIND, u"Find in Page", &vector_icons::kSearchIcon},
+-      {IDC_PRINT, u"Print", &vector_icons::kPrintIcon},
+-      {IDC_SAVE_PAGE, u"Save Page As", nullptr},
+-      {IDC_ZOOM_PLUS, u"Zoom In", nullptr},
+-      {IDC_ZOOM_MINUS, u"Zoom Out", nullptr},
++      {IDC_FIND, u"Find in Page", &vector_icons::kSearchIcon, true},
++      {IDC_PRINT, u"Print", &vector_icons::kPrintIcon, true},
++      {IDC_SAVE_PAGE, u"Save Page As", nullptr, true},
++      {IDC_ZOOM_PLUS, u"Zoom In", nullptr, true},
++      {IDC_ZOOM_MINUS, u"Zoom Out", nullptr, true},
+       {IDC_DEV_TOOLS_TOGGLE, u"Developer Tools", &vector_icons::kCodeIcon},
+       {IDC_TOGGLE_ZEN_MODE, u"Zen Mode", &vector_icons::kVisibilityOffIcon},
+       {IDC_TOGGLE_VERTICAL_TABS_COLLAPSE, u"Toggle Sidebar", nullptr},
+   };
++  content::WebContents* const page =
++      browser->GetTabStripModel()->GetActiveWebContents();
++  // A command bar opened for a new tab opens its pick in a new tab: the page
++  // behind it is not what the user acts on.
++  const bool on_new_tab_page =
++      !page || spaces::OpensMatchesInNewTab(browser) ||
++      search::IsNTPOrRelatedURL(page->GetLastCommittedURL(),
++                                browser->GetProfile());
+   for (const NamedCommand& command : kCommands) {
+-    if (!chrome::IsCommandEnabled(browser, command.id)) {
++    if (!chrome::IsCommandEnabled(browser, command.id) ||
++        (command.on_page && on_new_tab_page)) {
+       continue;
+     }
+     std::u16string shortcut;
+--- a/chrome/browser/autocomplete/BUILD.gn
++++ b/chrome/browser/autocomplete/BUILD.gn
+@@ -76,6 +76,7 @@ source_set("impl") {
+     "//chrome/browser:browser_process_platform_part",
+     "//chrome/browser:global_features",
+     "//chrome/browser/bitmap_fetcher",
++    "//chrome/browser/ui/spaces:command_bar_state",
+     "//chrome/browser/bookmarks",
+     "//chrome/browser/contextual_search",
+     "//chrome/browser/contextual_tasks:ui",
