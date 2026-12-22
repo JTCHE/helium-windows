@@ -1,0 +1,509 @@
+--- a/chrome/browser/profiles/profile_manager.cc
++++ b/chrome/browser/profiles/profile_manager.cc
+@@ -638,9 +638,14 @@ std::vector<Profile*> ProfileManager::Ge
+             base::FilePath(chrome::kSystemProfileDir).AsUTF8Unsafe()) {
+       continue;
+     }
+-    Profile* const profile =
+-        profile_manager->GetProfile(profile_manager->user_data_dir().Append(
+-            base::FilePath::FromUTF8Unsafe(*profile_base_name)));
++    const base::FilePath profile_path = profile_manager->user_data_dir().Append(
++        base::FilePath::FromUTF8Unsafe(*profile_base_name));
++    // A deleted profile has no entry. GetProfile would create it again.
++    if (!profile_manager->GetProfileAttributesStorage()
++             .GetProfileAttributesWithPath(profile_path)) {
++      continue;
++    }
++    Profile* const profile = profile_manager->GetProfile(profile_path);
+     if (profile && !profile->IsGuestSession() && !profile->IsOffTheRecord() &&
+         !std::ranges::contains(to_return, profile)) {
+       to_return.push_back(profile);
+--- a/chrome/browser/ui/browser_live_tab_context.cc
++++ b/chrome/browser/ui/browser_live_tab_context.cc
+@@ -70,6 +70,10 @@ using content::WebContents;
+ 
+ namespace {
+ 
++// The key of the icon of a space in the extra data of a closed window. A
++// deleted space that comes back gets it again.
++constexpr char kSpaceIconExtraDataKey[] = "space_icon";
++
+ // |app_name| can could be for an app that has been uninstalled. In that
+ // case we don't want to open an app window. Note that |app_name| is also used
+ // for other types of windows like dev tools and we always want to open an
+@@ -234,16 +238,23 @@ BrowserLiveTabContext::GetExtraDataForWi
+     }
+   }
+ 
+-  // A closed space comes back to its window, in its place and with its theme.
++  // A closed space comes back to its window, in its place, as the same space
++  // and with its theme.
+   if (const SpaceGroup* const space_group = SpaceGroup::From(&*browser_)) {
+     data[SpaceGroup::kSessionKey] = space_group->id();
+     if (space_group->order() >= 0) {
+       data[SpaceGroup::kOrderSessionKey] =
+           base::NumberToString(space_group->order());
+     }
++    if (!space_group->space_id().empty()) {
++      data[SpaceGroup::kSpaceIdSessionKey] = space_group->space_id();
++    }
+   }
+   if (const SpaceTheme* const space_theme = SpaceTheme::From(&*browser_)) {
+     data[SpaceTheme::kSessionKey] = space_theme->ToSessionValue();
++    if (!space_theme->icon().empty()) {
++      data[kSpaceIconExtraDataKey] = space_theme->icon();
++    }
+   }
+ 
+   return data;
+@@ -604,13 +615,23 @@ sessions::LiveTabContext* BrowserLiveTab
+       order != extra_data.end()) {
+     base::StringToInt(order->second, &create_params->space_order);
+   }
++  if (const auto space_id = extra_data.find(SpaceGroup::kSpaceIdSessionKey);
++      space_id != extra_data.end()) {
++    create_params->space_id = space_id->second;
++  }
+ 
+   BrowserWindowInterface* browser =
+       CreateBrowserWindow(std::move(*create_params));
++  // A space that still exists takes its look from the store at the next sync;
++  // a deleted one that comes back gives this look to the store.
+   if (const auto theme = extra_data.find(SpaceTheme::kSessionKey);
+       theme != extra_data.end()) {
+     SpaceTheme::From(browser)->RestoreFromSessionValue(theme->second);
+   }
++  if (const auto icon = extra_data.find(kSpaceIconExtraDataKey);
++      icon != extra_data.end()) {
++    SpaceTheme::From(browser)->SetIcon(icon->second);
++  }
+ 
+   return BrowserLiveTabContext::From(browser);
+ }
+--- a/chrome/browser/ui/views/frame/browser_widget.cc
++++ b/chrome/browser/ui/views/frame/browser_widget.cc
+@@ -12,6 +12,7 @@
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/metrics/user_metrics.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/app_mode/app_mode_utils.h"
+ #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+@@ -29,6 +30,7 @@
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+ #include "chrome/browser/ui/browser_window_state.h"
+ #include "chrome/browser/ui/spaces/space_theme.h"
++#include "chrome/browser/ui/tabs/helium_pins_util.h"
+ #include "chrome/browser/ui/tabs/tab_enums.h"
+ #include "chrome/browser/ui/tabs/tab_strip_model.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+@@ -44,6 +46,7 @@
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/browser_view_host.h"
+ #include "chrome/browser/ui/views/frame/glass_frame_service.h"
++#include "chrome/browser/ui/views/frame/space_config.h"
+ #include "chrome/browser/ui/views/frame/system_menu_model_builder.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/helium/native_frame_materials.h"
+@@ -56,9 +59,11 @@
+ #include "ui/base/mojom/window_show_state.mojom.h"
+ #include "ui/base/ui_base_features.h"
+ #include "ui/color/color_provider_key.h"
++#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+ #include "ui/views/controls/menu/menu_runner.h"
+ #include "ui/views/input_protection/widget_stationarity_monitor.h"
+ #include "ui/views/widget/native_widget.h"
++#include "ui/views/widget/widget_delegate.h"
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "chromeos/ui/base/window_properties.h"
+@@ -132,6 +137,10 @@ void MovePinnedTabs(BrowserWindowInterfa
+   if (from->GetProfile() != to->GetProfile()) {
+     return;
+   }
++  // Persistent pins are in every space already: the pins service owns them.
++  if (helium_pins::ArePersistentPinsEnabled(from->GetProfile())) {
++    return;
++  }
+   TabStripModel* const source = from->GetTabStripModel();
+   TabStripModel* const target = to->GetTabStripModel();
+   const int pinned_count = source->IndexOfFirstNonPinnedTab();
+@@ -417,9 +426,11 @@ void BrowserWidget::OnCloseRequested() {
+       GetBrowserViews().size() < 2 || browser_shutdown::IsTryingToQuit()) {
+     return;
+   }
+-  // ponytail: stays set if an unload dialog later cancels the close; the next
+-  // close of a space then closes the window.
+   closing_all_spaces_ = true;
++  // A "Leave site?" Cancel keeps the window open: see OnClosingAllBrowsers().
++  closing_all_browsers_subscription_ = chrome::AddClosingAllBrowsersCallback(
++      base::BindRepeating(&BrowserWidget::OnClosingAllBrowsers,
++                          base::Unretained(this)));
+ 
+   // Closing the last window quits, so the session and the profiles to open at
+   // the next start keep all its spaces, as when the user quits. Without this,
+@@ -436,6 +447,24 @@ void BrowserWidget::OnCloseRequested() {
+   }
+ }
+ 
++void BrowserWidget::OnClosingAllBrowsers(bool closing) {
++  if (closing) {
++    return;
++  }
++  // A cancel in another window lands here too: the window still closes while
++  // any of its spaces does.
++  for (BrowserView* browser_view : GetBrowserViews()) {
++    if (UnloadController::From(browser_view->browser())
++            ->is_attempting_to_close_browser()) {
++      return;
++    }
++  }
++  closing_all_spaces_ = false;
++  closing_all_browsers_subscription_ = {};
++  // The window skipped the syncs made while it was closing.
++  spaces::SyncWindowsSoon();
++}
++
+ void BrowserWidget::MoveBrowserView(BrowserView* browser_view, size_t index) {
+   browser_view_host_->ReorderChildView(browser_view, index);
+ }
+@@ -455,15 +484,45 @@ void BrowserWidget::RemoveBrowserView(Br
+     browser_view_->set_browser_widget(std::move(widget));
+   }
+ 
++  // As in ~BrowserWidget: bubbles of the space go with it, not after it.
++  views::Widget::ForEachOwnedWidget(
++      GetNativeView(), [browser_view](views::Widget* widget) {
++        views::WidgetDelegate* const delegate = widget->widget_delegate();
++        views::BubbleDialogDelegate* const bubble =
++            delegate ? delegate->AsBubbleDialogDelegate() : nullptr;
++        views::View* const anchor = bubble ? bubble->GetAnchorView() : nullptr;
++        if (anchor && browser_view->Contains(anchor)) {
++          widget->CloseNow();
++        }
++      });
++
+   browser_view->browser()->GetFeatures().TearDownPreBrowserWindowDestruction();
+   browser_view_host_->RemoveBrowserView(browser_view);
+ 
+-  if (browser_view == window_browser_view_) {
+-    window_browser_view_ = GetBrowserViews().front();
+-    browser_native_widget_->WindowBrowserViewChanged(window_browser_view_);
+-    UserChangedTheme(BrowserThemeChangeType::kBrowserTheme);
+-    UpdateWindowIcon();
++  if (browser_view != window_browser_view_) {
++    return;
++  }
++  window_browser_view_ = GetBrowserViews().front();
++  // The window itself is going away.
++  if (!browser_native_widget_) {
++    return;
+   }
++  browser_native_widget_->WindowBrowserViewChanged(window_browser_view_);
++  // Posted, so that the child widgets of the removed space that close
++  // asynchronously are gone before the theme walks the child widgets.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](base::WeakPtr<views::Widget> weak_widget) {
++                       BrowserWidget* const widget =
++                           static_cast<BrowserWidget*>(weak_widget.get());
++                       if (!widget || !widget->browser_native_widget()) {
++                         return;
++                       }
++                       widget->UserChangedTheme(
++                           BrowserThemeChangeType::kBrowserTheme);
++                       widget->UpdateWindowIcon();
++                     },
++                     GetWeakPtr()));
+ }
+ 
+ bool BrowserWidget::ShouldSaveWindowPlacement() const {
+--- a/chrome/browser/ui/views/frame/browser_widget.h
++++ b/chrome/browser/ui/views/frame/browser_widget.h
+@@ -209,6 +209,9 @@ class BrowserWidget : public views::Widg
+   // profile.
+   bool IsEnterpriseIsolatedModeBrowser() const;
+ 
++  // Clears `closing_all_spaces_` when a cancel keeps the window open.
++  void OnClosingAllBrowsers(bool closing);
++
+   raw_ptr<BrowserNativeWidget> browser_native_widget_;
+ 
+   // A weak reference to the root view associated with the window. We save a
+@@ -232,6 +235,8 @@ class BrowserWidget : public views::Widg
+   bool closing_one_space_ = false;
+   // Whether the window closes with all its spaces.
+   bool closing_all_spaces_ = false;
++  // Set while `closing_all_spaces_` is.
++  base::CallbackListSubscription closing_all_browsers_subscription_;
+ 
+   std::unique_ptr<SystemMenuModelBuilder> menu_model_builder_;
+ 
+--- a/chrome/browser/ui/views/frame/browser_window_factory.cc
++++ b/chrome/browser/ui/views/frame/browser_window_factory.cc
+@@ -11,6 +11,7 @@
+ #include "chrome/browser/ui/browser_window_deleter.h"
+ #include "chrome/browser/ui/fullscreen/browser_window_fullscreen_controller.h"
+ #include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/sessions/session_restore.h"
+ #include "chrome/browser/ui/spaces/space_group.h"
+ #include "chrome/browser/ui/views/frame/app_wide_prefs.h"
+ #include "chrome/browser/ui/views/frame/browser_native_widget_factory.h"
+@@ -50,6 +51,34 @@ BrowserWindowInterface* FindSpaceGroupBr
+   return nullptr;
+ }
+ 
++// The space of the last active space browser of `profile`, the opener of a
++// link, a drag or a "Move tab to new window": the one shown in its window
++// first, else any. Empty if `profile` has none.
++std::string FindOpenerSpaceId(Profile* profile) {
++  std::string shown_space_id;
++  std::string any_space_id;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* candidate) {
++        const std::string space_id = spaces::GetSpaceId(candidate);
++        if (candidate->GetProfile() != profile ||
++            !spaces::IsUserSpace(candidate) || space_id.empty()) {
++          return true;
++        }
++        if (any_space_id.empty()) {
++          any_space_id = space_id;
++        }
++        BrowserView* const view =
++            BrowserView::GetBrowserViewForBrowser(candidate);
++        if (view && view->browser_widget() &&
++            view->browser_widget()->browser_view() == view) {
++          shown_space_id = space_id;
++          return false;
++        }
++        return true;
++      });
++  return shown_space_id.empty() ? any_space_id : shown_space_id;
++}
++
+ }  // namespace
+ 
+ // static
+@@ -79,14 +108,32 @@ BrowserWindow::CreateBrowserWindow(Brows
+   // opens a window of its own.
+   const BrowserWindowCreateParams& create_params =
+       BrowserInitState::From(browser)->create_params();
++  std::string space_id = create_params.space_id;
++  bool new_space_window = create_params.new_space_window;
++  // A window made outside the spaces code (a link to a new window, a tab
++  // dragged out, "Move tab to new window", an extension) shows the space of
++  // its opener in a window of its own, as Ctrl+N does. It never takes the
++  // slot of another space. Restore and startup pick their space themselves;
++  // the restore fallback window (no saved session) comes with kUnknown, so a
++  // profile that is restoring is left out too. A tab dragged out copies the
++  // source of its old window, so it counts whatever that is.
++  if (space_id.empty() && create_params.space_group.empty() &&
++      !create_params.space_window_browser &&
++      (create_params.in_tab_dragging ||
++       create_params.creation_source ==
++           BrowserWindowCreateParams::CreationSource::kUnknown) &&
++      !SessionRestore::IsRestoring(browser->GetProfile()) &&
++      spaces::IsUserSpace(browser)) {
++    space_id = FindOpenerSpaceId(browser->GetProfile());
++    new_space_window = !space_id.empty();
++  }
+   BrowserWindowInterface* space_window_browser =
+       create_params.space_window_browser;
+   if (!space_window_browser) {
+     space_window_browser = FindSpaceGroupBrowser(create_params.space_group);
+   }
+-  if (!space_window_browser && !create_params.new_space_window) {
+-    space_window_browser =
+-        spaces::FindWindowToJoin(browser, create_params.space_id);
++  if (!space_window_browser && !new_space_window) {
++    space_window_browser = spaces::FindWindowToJoin(browser, space_id);
+   }
+   if (space_window_browser) {
+     auto space_view = std::make_unique<BrowserView>(browser);
+@@ -97,7 +144,7 @@ BrowserWindow::CreateBrowserWindow(Brows
+         BrowserView::GetBrowserViewForBrowser(space_window_browser)
+             ->browser_widget();
+     browser_widget->AddBrowserView(std::move(space_view));
+-    spaces::OnSpaceBrowserAdded(browser, create_params.space_id,
++    spaces::OnSpaceBrowserAdded(browser, space_id,
+                                 browser_widget);
+     return std::unique_ptr<BrowserWindow, BrowserWindowDeleter>(
+         space_view_ptr);
+@@ -121,7 +168,7 @@ BrowserWindow::CreateBrowserWindow(Brows
+     view->browser_widget()->SetTabDragKind(TabDragKind::kAllTabs);
+   }
+   view->browser_widget()->InitBrowserWidget();
+-  spaces::OnSpaceBrowserAdded(browser, create_params.space_id,
++  spaces::OnSpaceBrowserAdded(browser, space_id,
+                               view->browser_widget());
+ 
+ #if BUILDFLAG(IS_MAC)
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -73,6 +73,7 @@
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/views/controls/menu/menu_controller.h"
+ #include "ui/views/bubble/bubble_dialog_delegate_view.h"
++#include "ui/views/controls/button/button.h"
+ #include "ui/views/controls/button/label_button.h"
+ #include "ui/views/controls/focus_ring.h"
+ #include "ui/views/controls/resize_area.h"
+@@ -1216,6 +1217,22 @@ void VerticalTabStripRegionView::Calcula
+   gfx::Point current_point = display::Screen::Get()->GetCursorScreenPoint();
+   ConvertPointFromScreen(this, &current_point);
+ 
++  // The rail shows the marks of the spaces in a column and the peek shows
++  // them in a row, so a peek that opened on a mark would move it away from
++  // under the pointer. A pause on a button of the bar does not open the peek.
++  // The measure starts again there, as a move from the bar to the tabs sends
++  // this view no event.
++  views::View* const target = GetEventHandlerForPoint(current_point);
++  if (target && bottom_button_container_->Contains(target)) {
++    for (views::View* view = target; view != bottom_button_container_;
++         view = view->parent()) {
++      if (views::Button::AsButton(view)) {
++        ResetExpandOnHoverTimers();
++        break;
++      }
++    }
++  }
++
+   // If this is the first mouse event within the region, initialize values.
+   if (!time_at_expand_on_hover_timer_start_.has_value()) {
+     point_at_expand_on_hover_timer_start_ = current_point;
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -433,6 +433,12 @@ void SessionService::WindowOpened(Browse
+   if (const SpaceGroup* const space_group = SpaceGroup::From(browser)) {
+     AddWindowExtraData(browser->GetSessionID(), SpaceGroup::kSessionKey,
+                        space_group->id());
++    // The browser got its space before the service tracked its window.
++    if (!space_group->space_id().empty()) {
++      AddWindowExtraData(browser->GetSessionID(),
++                         SpaceGroup::kSpaceIdSessionKey,
++                         space_group->space_id());
++    }
+   }
+   if (const std::string space_theme =
+           SpaceTheme::From(browser)->ToSessionValue();
+--- a/chrome/browser/ui/unload_controller.cc
++++ b/chrome/browser/ui/unload_controller.cc
+@@ -73,7 +73,10 @@ namespace {
+ // Returns a pair [last_window, last_window_for_profile] indicating if `browser`
+ // is the only browser in total and for this profile.
+ // Ignores browsers that are in the process of closing.
+-std::pair<bool, bool> IsLastWindow(const BrowserWindowInterface* browser) {
++// `closing_with` are the other browsers of the same window that close with it.
++std::pair<bool, bool> IsLastWindow(
++    const BrowserWindowInterface* browser,
++    const std::vector<BrowserWindowInterface*>& closing_with) {
+   bool last_window = true;
+   bool last_window_for_profile = true;
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+@@ -82,6 +85,7 @@ std::pair<bool, bool> IsLastWindow(const
+         // closing. Window closing may be delayed, and windows that are in the
+         // process of closing don't count against our totals.
+         if (other_browser == browser ||
++            std::ranges::contains(closing_with, other_browser) ||
+             other_browser->capabilities()->IsAttemptingToCloseBrowser()) {
+           return true;
+         }
+@@ -1111,7 +1115,8 @@ UnloadController::OkToCloseWithInProgres
+ 
+   // Figure out how many windows are open total, and associated with this
+   // profile, that are relevant for the ok-to-close decision.
+-  auto [last_window, last_window_for_profile] = IsLastWindow(browser_);
++  auto [last_window, last_window_for_profile] =
++      IsLastWindow(browser_, closing_with_);
+ 
+   // If there aren't any other windows, we're at browser shutdown,
+   // which would cancel all current downloads.
+@@ -1141,6 +1146,28 @@ UnloadController::OkToCloseWithInProgres
+   return DownloadCloseType::kOk;
+ }
+ 
++UnloadController::WarnBeforeClosingResult
++UnloadController::MaybeWarnBeforeClosingWindow(
++    WarnBeforeClosingCallback warn_callback,
++    const std::vector<BrowserWindowInterface*>& other_spaces) {
++  closing_with_ = other_spaces;
++  const WarnBeforeClosingResult result =
++      MaybeWarnBeforeClosing(std::move(warn_callback));
++  closing_with_.clear();
++  if (result == WarnBeforeClosingResult::kOkToClose) {
++    std::vector<BrowserWindowInterface*> spaces = other_spaces;
++    spaces.push_back(browser_.get());
++    for (BrowserWindowInterface* space : spaces) {
++      UnloadController* const controller = UnloadController::From(space);
++      controller->cancel_download_confirmation_state_ =
++          CancelDownloadConfirmationState::kResponseReceived;
++      controller->close_multitab_confirmation_state_ =
++          CancelDownloadConfirmationState::kResponseReceived;
++    }
++  }
++  return result;
++}
++
+ bool UnloadController::CanCloseWithInProgressDownloads() {
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
+   // On Mac and ChromeOS, non-incognito and non-Guest downloads can still
+@@ -1183,7 +1210,11 @@ bool UnloadController::CanCloseWithMulti
+   if (!base::CommandLine::ForCurrentProcess()->HasSwitch("close-confirmation"))
+     return true;
+ 
+-  if (browser_->GetTabStripModel()->count() == 0)
++  int tab_count = browser_->GetTabStripModel()->count();
++  for (BrowserWindowInterface* space : closing_with_) {
++    tab_count += space->GetTabStripModel()->count();
++  }
++  if (tab_count == 0)
+     return true;
+ 
+   // If we've prompted, we need to hear from the user before we
+@@ -1202,7 +1233,8 @@ bool UnloadController::CanCloseWithMulti
+     // Don't count this browser window or any other in the process of closing.
+     // Window closing may be delayed, and windows that are in the process of
+     // closing don't count against our totals.
+-    if (browser != browser_ && !browser->capabilities()->IsAttemptingToCloseBrowser()) {
++    if (browser != browser_ && !std::ranges::contains(closing_with_, browser) &&
++        !browser->capabilities()->IsAttemptingToCloseBrowser()) {
+       total_window_count++;
+     }
+     return true;
+@@ -1212,7 +1244,7 @@ bool UnloadController::CanCloseWithMulti
+   bool show_confirmation_last_window = flag_value == "last";
+ 
+   if (show_confirmation_last_window) {
+-    if (total_window_count >= 1 || browser_->GetTabStripModel()->count() <= 1)
++    if (total_window_count >= 1 || tab_count <= 1)
+       return true;
+   } else {
+     if (total_window_count == 0)
+--- a/chrome/browser/ui/unload_controller.h
++++ b/chrome/browser/ui/unload_controller.h
+@@ -231,6 +231,14 @@ class UnloadController : public WebConte
+   // RunBeforeUnloadForShutdown() call.
+   void ResetBeforeUnloadForShutdown();
+ 
++  // Helium: as MaybeWarnBeforeClosing(), for a window that closes with several
++  // spaces. `other_spaces` are the other browsers of the window: they do not
++  // count as open windows, and one answer holds for all of them until
++  // ResetBeforeUnloadForShutdown().
++  WarnBeforeClosingResult MaybeWarnBeforeClosingWindow(
++      WarnBeforeClosingCallback warn_callback,
++      const std::vector<BrowserWindowInterface*>& other_spaces);
++
+   // Returns true if |browser_| has any tabs that have BeforeUnload handlers
+   // that have not been fired. This method is non-const because it builds a list
+   // of tabs that need their BeforeUnloadHandlers fired.
+@@ -449,6 +457,9 @@ class UnloadController : public WebConte
+   // Registered handlers that can intercept and confirm tab unload events.
+   std::vector<std::unique_ptr<TabUnloadHandler>> tab_unload_handlers_;
+ 
++  // The other spaces of the window, while MaybeWarnBeforeClosingWindow() runs.
++  std::vector<BrowserWindowInterface*> closing_with_;
++
+   // State used to figure-out whether we should prompt the user for confirmation
+   // when the browser is closed with in-progress downloads.
+   CancelDownloadConfirmationState cancel_download_confirmation_state_ =
