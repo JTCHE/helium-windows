@@ -804,3 +804,343 @@
    if (widget_) {
      widget_->Close();
    }
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.cc
+@@ -414,6 +414,9 @@ void VerticalTabStripRegionView::SetFloa
+   }
+ 
+   background->SetCorners(corners);
++  // The shadow is above the background: a corner rounded more than the one of
++  // the sidebar darkens the sidebar.
++  shadow_frame_->SetShadowCornerRadii(*background->GetRoundedCornerRadii());
+   background->SetOutline(outline);
+   background->SetPaintWithNativeFrameMaterials(floating);
+ }
+@@ -493,7 +496,24 @@ views::ProposedLayout VerticalTabStripRe
+   return layout;
+ }
+ 
++void VerticalTabStripRegionView::OnBoundsChanged(
++    const gfx::Rect& previous_bounds) {
++  BaseTabStripRegionView::OnBoundsChanged(previous_bounds);
++  if (tab_strip_view() && height() != previous_bounds.height()) {
++    tab_strip_view()->KeepActiveTabInView();
++  }
++}
++
+ void VerticalTabStripRegionView::Layout(PassKey) {
++  if (tab_strip_view()) {
++    const int tabs_height =
++        tab_strip_view()
++            ->GetPreferredSize(views::SizeBounds(width(), {}))
++            .height();
++    bottom_button_container_->SetFreeHeight(height() -
++                                            interior_margin_.height() -
++                                            tabs_height - kBottomContainerGap);
++  }
+   LayoutSuperclass<BaseTabStripRegionView>(this);
+ 
+   // Manually position the resize area as it overlaps views handled by the flex
+@@ -969,6 +989,13 @@ void VerticalTabStripRegionView::OnColla
+     UpdateExpandOnHoverState();
+   }
+   UpdateLocationBarPlacement(collapsed);
++
++  // The address bar and the space bar change the room of the tabs. The active
++  // tab stays in view.
++  if (tab_strip_view()) {
++    tab_strip_view()->ScrollToFitTabs(
++        browser_view()->browser()->GetActiveTabInterface(), nullptr);
++  }
+ }
+ 
+ void VerticalTabStripRegionView::UpdateLocationBarPlacement(bool collapsed) {
+@@ -1298,6 +1325,12 @@ void VerticalTabStripRegionView::Animate
+   // The wide layout shows as the sidebar starts to open, and the peek lies
+   // over the page with a shadow, so it reads as a layer that will go away.
+   if (expand) {
++    if (tab_strip_view()) {
++      const views::ScrollView* const tabs =
++          tab_strip_view()->unpinned_tabs_scroll_view();
++      bottom_button_container_->SetHiddenTabsHeight(std::max(
++          0, tabs->contents()->height() - tabs->GetVisibleRect().bottom()));
++    }
+     SetNarrowLayout(false);
+     shadow_frame_->SetShadowVisible(true);
+   }
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view.h
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.h
+@@ -108,6 +108,26 @@ class TabStripView final : public views:
+   void OnChildMoved(TabCollectionNode* moved_node);
+   void OnActiveTabChanged(const tabs::TabInterface* active_tab);
+ 
++  // Scrolls the scroll view(s) to ensure that the specified target tabs/views
++  // are visible within the viewport.
++  //
++  // - `active_tab` (or `view1`) is treated as the primary view, and `new_tab`
++  // (or
++  //   `view2`) is treated as the secondary view.
++  // - Attempts to scroll so that the combined bounds of both views are visible
++  //   simultaneously within the viewport.
++  // - If the combined bounds exceed the height of the scroll viewport, it falls
++  //   back to prioritizing the primary view (the active tab).
++  // - If the views belong to separate scroll containers (e.g., pinned vs.
++  //   unpinned), each container independently scrolls to reveal its target
++  //   view.
++  void ScrollToFitTabs(const tabs::TabInterface* active_tab,
++                       const tabs::TabInterface* new_tab);
++
++  // Call it before the tab strip gets a new height: an active tab that is in
++  // view stays in view. One that the user scrolled out stays out.
++  void KeepActiveTabInView();
++
+   void RecordMousePressedInTab();
+   bool IsFocusInTabStrip();
+ 
+@@ -145,21 +165,6 @@ class TabStripView final : public views:
+   void SetScrollViewProperties(views::ScrollView* scroll_view);
+   void ResetCollectionNode();
+ 
+-  // Scrolls the scroll view(s) to ensure that the specified target tabs/views
+-  // are visible within the viewport.
+-  //
+-  // - `active_tab` (or `view1`) is treated as the primary view, and `new_tab`
+-  // (or
+-  //   `view2`) is treated as the secondary view.
+-  // - Attempts to scroll so that the combined bounds of both views are visible
+-  //   simultaneously within the viewport.
+-  // - If the combined bounds exceed the height of the scroll viewport, it falls
+-  //   back to prioritizing the primary view (the active tab).
+-  // - If the views belong to separate scroll containers (e.g., pinned vs.
+-  //   unpinned), each container independently scrolls to reveal its target
+-  //   view.
+-  void ScrollToFitTabs(const tabs::TabInterface* active_tab,
+-                       const tabs::TabInterface* new_tab);
+   void ScrollToFitViews(views::View* view1, views::View* view2);
+ 
+   // Invoked after layout has been invoked for target views' associated
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view_layout.cc
+@@ -10,6 +10,7 @@
+ #include "chrome/browser/ui/layout_constants.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/tabs/vertical_tab_strip_state.h"
++#include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
+ #include "chrome/browser/ui/views/tabs/common/pinned_tab_container_view.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_collection_node.h"
+ #include "chrome/browser/ui/views/tabs/common/tab_strip_collection_controller.h"
+@@ -28,6 +29,8 @@ namespace {
+ constexpr int kNewTabButtonTopGap = 2;
+ // The gap above and below the separator over the new tab button.
+ constexpr int kNewTabSeparatorGap = 6;
++// The gap between the new tab button and the first tab: the gap between tabs.
++constexpr int kNewTabButtonBottomGap = 2;
+ // The separator starts on the icons of the tabs and ends as far in from the
+ // right edge.
+ constexpr int kSeparatorInset = 7;
+@@ -269,10 +272,17 @@ views::ProposedLayout TabStripViewLayout
+   const int region_vertical_padding = region_horizontal_padding;
+ 
+   // While collapsed, the outline around the pins extends into the side
+-  // padding, so that the pins stay as wide as the unpinned tabs.
++  // padding, so that the pins stay as wide as the unpinned tabs. The same goes
++  // for the peek of a collapsed tab strip, so the pins do not move when it
++  // opens.
+   int pinned_horizontal_padding = region_horizontal_padding;
+   const auto* pinned_container = tab_strip_view->GetPinnedTabsContainer();
+-  if (tab_strip_view->is_collapsed_ && pinned_container) {
++  const bool is_peek =
++      tab_strip_view->collection_node_ &&
++      tab_strip_view->collection_node_->GetController()
++          ->GetStateController()
++          ->IsCollapsed();
++  if ((tab_strip_view->is_collapsed_ || is_peek) && pinned_container) {
+     pinned_horizontal_padding -= pinned_container->GetInsets().left();
+   }
+ 
+@@ -373,7 +383,7 @@ views::ProposedLayout TabStripViewLayout
+     layouts.child_layouts.emplace_back(
+         new_tab_button, true,
+         gfx::Rect(padding, y, inner_width, button_height));
+-    y += button_height;
++    y += button_height + kNewTabButtonBottomGap;
+     if (size_bounds.height().is_bounded()) {
+       remaining_height = std::max(remaining_height - (y - start_y), 0);
+     }
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h"
+ 
++#include <algorithm>
++
+ #include "base/functional/bind.h"
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/layout_constants.h"
+@@ -21,20 +23,20 @@ namespace {
+ // The favicon and the close button of a tab are centered this far in from
+ // the edges of the tab.
+ constexpr int kTabButtonCenterInset = 15;
++// The free height above the marks of the rail, which are as large as the icons
++// of the tabs. Without it, they read as more tabs when the tabs fill the rail.
++constexpr int kColumnTopGap = 20;
++// The same above the row of the open sidebar, which differs more from a tab.
++constexpr int kRowTopGap = 10;
+ 
+ // The container spans the whole width of the tab strip. In a row, the first
+ // space mark is centered on the favicons of the tabs and "+" on their close
+-// buttons; in a column the bar lines up with the tabs.
+-gfx::Insets GetSpacesMargins(bool narrow) {
++// buttons; in a column, every mark is centered on the favicons.
++gfx::Insets GetSpacesMargins() {
+   const int padding =
+       GetLayoutConstant(LayoutConstant::kVerticalTabStripHorizontalPadding);
+-  // The buttons centre on the axis of the tab icons, in the rail as in the
+-  // open sidebar.
+   const int side_inset =
+       padding + kTabButtonCenterInset - SpaceSwitcher::GetButtonSize() / 2;
+-  if (narrow) {
+-    return gfx::Insets::TLBR(0, side_inset, padding, 0);
+-  }
+   return gfx::Insets::TLBR(0, side_inset, SpaceSwitcher::kBarInset,
+                            side_inset);
+ }
+@@ -46,7 +48,8 @@ VerticalTabStripBottomContainer::Vertica
+     actions::ActionItem*,
+     BrowserWindowInterface* browser,
+     base::RepeatingClosure record_new_tab_button_pressed)
+-    : browser_(browser),
++    : state_controller_(state_controller),
++      browser_(browser),
+       record_new_tab_button_pressed_(std::move(record_new_tab_button_pressed)) {
+   SetProperty(views::kElementIdentifierKey,
+               kVerticalTabStripBottomContainerElementId);
+@@ -59,12 +62,28 @@ VerticalTabStripBottomContainer::Vertica
+                                views::MinimumFlexSizeRule::kScaleToZero,
+                                views::MaximumFlexSizeRule::kUnbounded));
+   space_switcher_ = AddChildView(std::make_unique<SpaceSwitcher>(browser_));
++  space_switcher_->SetProperty(views::kMarginsKey, GetSpacesMargins());
+ 
+   UpdateButtonStyles(state_controller->IsCollapsed());
+ }
+ 
+ VerticalTabStripBottomContainer::~VerticalTabStripBottomContainer() = default;
+ 
++gfx::Size VerticalTabStripBottomContainer::CalculatePreferredSize(
++    const views::SizeBounds& available_size) const {
++  gfx::Size size =
++      views::FlexLayoutView::CalculatePreferredSize(available_size);
++  // The row of the peek is lower than the column of the rail. The tabs get
++  // only as much of the difference as they have hidden below: with more, tabs
++  // that are scrolled to the end would move under the pointer.
++  int height = kRowTopGap + SpaceSwitcher::GetButtonSize();
++  if (state_controller_->IsCollapsed()) {
++    height = std::max(height, kColumnTopGap + space_switcher_->GetRailHeight() -
++                                  hidden_tabs_height_);
++  }
++  size.SetToMax(gfx::Size(0, height + GetSpacesMargins().height()));
++  return size;
++}
+ 
+ bool VerticalTabStripBottomContainer::IsPositionInWindowCaption(
+     const gfx::Point& point) {
+@@ -118,9 +137,23 @@ void VerticalTabStripBottomContainer::Up
+                 : views::BoxLayout::Orientation::kHorizontal);
+   space_switcher_->SetMainAxisAlignment(
+       views::BoxLayout::MainAxisAlignment::kStart);
+-  space_switcher_->SetProperty(views::kMarginsKey,
+-                               GetSpacesMargins(narrow));
+   space_switcher_->SetNarrow(narrow);
++  if (narrow) {
++    hidden_tabs_height_ = 0;
++  }
++  // The preferred height also depends on the collapse state.
++  InvalidateLayout();
++}
++
++void VerticalTabStripBottomContainer::SetHiddenTabsHeight(
++    int hidden_tabs_height) {
++  hidden_tabs_height_ = hidden_tabs_height;
++  InvalidateLayout();
++}
++
++void VerticalTabStripBottomContainer::SetFreeHeight(int free_height) {
++  space_switcher_->SetFreeHeight(free_height - kColumnTopGap -
++                                 GetSpacesMargins().height());
+ }
+ 
+ BEGIN_METADATA(VerticalTabStripBottomContainer)
+--- a/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
++++ b/chrome/browser/ui/views/tabs/vertical/vertical_tab_strip_bottom_container.h
+@@ -48,17 +48,28 @@ class VerticalTabStripBottomContainer :
+   // A narrow tab strip shows the spaces in a column, a wide one in a row.
+   void UpdateButtonStyles(bool narrow);
+ 
++  // Tells how much of the tabs is scrolled out below the rail as the peek
++  // opens. The peek gives that much of the free height back to the tabs.
++  void SetHiddenTabsHeight(int hidden_tabs_height);
++
++  // Fits the column of the spaces to `free_height`, the height that the tabs
++  // leave for this container. Call it before a layout.
++  void SetFreeHeight(int free_height);
++
+  private:
+   // views::View:
++  gfx::Size CalculatePreferredSize(
++      const views::SizeBounds& available_size) const override;
+ 
+   void OnNewTabButtonContextMenuWillShow();
+   void OnNewTabButtonContextMenuClosed();
+ 
+-
++  const raw_ptr<tabs::VerticalTabStripStateController> state_controller_;
+   raw_ptr<BrowserWindowInterface> browser_ = nullptr;
+   base::RepeatingClosure record_new_tab_button_pressed_;
+   raw_ptr<views::View> spacer_ = nullptr;
+   raw_ptr<SpaceSwitcher> space_switcher_ = nullptr;
++  int hidden_tabs_height_ = 0;
+   base::CallbackListSubscription new_tab_button_pressed_subscription_;
+ 
+   std::unique_ptr<ExpandOnHoverLock> expand_on_hover_lock_;
+--- a/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
++++ b/chrome/browser/ui/views/frame/vertical_tab_strip_region_view.h
+@@ -105,6 +105,7 @@ class VerticalTabStripRegionView final
+   void AddedToWidget() override;
+   void RemovedFromWidget() override;
+   void Layout(PassKey) override;
++  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
+   gfx::Size GetMinimumSize() const override;
+   gfx::Size CalculatePreferredSize(
+       const views::SizeBounds& available_size) const override;
+--- a/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
++++ b/chrome/browser/ui/views/tabs/common/tab_strip_view.cc
+@@ -590,6 +590,28 @@ void TabStripView::ScrollToFitTabs(const
+                    new_node ? new_node->view() : nullptr);
+ }
+ 
++void TabStripView::KeepActiveTabInView() {
++  const tabs::TabInterface* const active_tab =
++      collection_node_ ? collection_node_->GetController()->GetActiveTab()
++                       : nullptr;
++  const TabCollectionNode* const active_node =
++      active_tab ? collection_node_->GetNodeForHandle(active_tab->GetHandle())
++                 : nullptr;
++  if (!active_node || !active_node->view()) {
++    return;
++  }
++  for (views::ScrollView* const scroll_view :
++       {pinned_tabs_scroll_view_.get(), unpinned_tabs_scroll_view_.get()}) {
++    if (scroll_view->contents() &&
++        scroll_view->contents()->Contains(active_node->view()) &&
++        scroll_view->GetVisibleRect().Contains(
++            GetBoundsInScrollViewContents(active_node->view(), scroll_view))) {
++      ScrollToFitTabs(active_tab, nullptr);
++      return;
++    }
++  }
++}
++
+ void TabStripView::ScrollToFitViews(views::View* view1, views::View* view2) {
+   views::View* primary_view = (view1 && Contains(view1)) ? view1 : nullptr;
+   views::View* secondary_view = (view2 && Contains(view2)) ? view2 : nullptr;
