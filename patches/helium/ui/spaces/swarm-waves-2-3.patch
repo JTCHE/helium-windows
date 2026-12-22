@@ -1,0 +1,806 @@
+--- a/chrome/app/chrome_command_ids.h
++++ b/chrome/app/chrome_command_ids.h
+@@ -134,6 +134,17 @@
+ #define IDC_GROUP_UNGROUPED_TABS      34105
+ #define IDC_ADD_NEW_TAB_RECENT_GROUP  34107
+ 
++// Go to a space by its place in the window. The ids must stay consecutive.
++#define IDC_SELECT_SPACE_1              34110
++#define IDC_SELECT_SPACE_2              34111
++#define IDC_SELECT_SPACE_3              34112
++#define IDC_SELECT_SPACE_4              34113
++#define IDC_SELECT_SPACE_5              34114
++#define IDC_SELECT_SPACE_6              34115
++#define IDC_SELECT_SPACE_7              34116
++#define IDC_SELECT_SPACE_8              34117
++#define IDC_SELECT_SPACE_9              34118
++
+ // Page-related commands
+ #define IDC_BOOKMARK_THIS_TAB           35000
+ #define IDC_BOOKMARK_ALL_TABS           35001
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -1931,6 +1931,9 @@ are declared in tools/grit/grit_args.gni
+       <message name="IDS_SHORTCUT_COMMAND_SELECT_PREVIOUS_SPACE" desc="Command name shown on the Settings shortcuts page for switching to the previous space in the window.">
+         Previous space
+       </message>
++      <message name="IDS_SHORTCUT_COMMAND_SELECT_SPACE" desc="Command name shown on the Settings shortcuts page for switching to a space by its place among the spaces of the window.">
++        Go to space <ph name="SPACE_NUMBER">$1<ex>1</ex></ph>
++      </message>
+       <message name="IDS_SHORTCUT_COMMAND_TOGGLE_DEV_TOOLS" desc="Command name shown on the Settings shortcuts page for toggling Developer Tools.">
+         Toggle developer tools
+       </message>
+@@ -11909,6 +11912,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_TAB_CXMENU_MOVETOANOTHERNEWWINDOW" desc="The label for the Tab context item to move items to a new window from the 'Move tabs to another window' submenu.">
+           New window
+         </message>
++        <message name="IDS_TAB_CXMENU_MOVE_TO_SPACE" desc="The label of a tab context menu item that opens a list of spaces to move the selected tabs to. A space is a set of tabs that shares the window with other spaces.">
++          Move to space
++        </message>
+         <message name="IDS_TAB_CXMENU_AI_MODE_SHARE" desc="The label of the tab context menu submenu for sharing the selected tab or tabs with AI Mode. [ICU Syntax]" translateable="false">
+           {NUM_TABS, plural,
+             =1 {Share tab with AI Mode}
+@@ -12066,6 +12072,9 @@ Check your passwords anytime in <ph name
+         <message name="IDS_TAB_CXMENU_MOVETOANOTHERNEWWINDOW" desc="In Title Case: The label for the Tab context item to move items to a new window from the 'Move tabs to another window' submenu.">
+           New Window
+         </message>
++        <message name="IDS_TAB_CXMENU_MOVE_TO_SPACE" desc="In Title Case: The label of a tab context menu item that opens a list of spaces to move the selected tabs to. A space is a set of tabs that shares the window with other spaces.">
++          Move to Space
++        </message>
+         <message name="IDS_TAB_CXMENU_AI_MODE_SHARE" desc="In Title Case: The label of the tab context menu submenu for sharing the selected tab or tabs with AI Mode. [ICU Syntax]" translateable="false">
+           {NUM_TABS, plural,
+             =1 {Share Tab with AI Mode}
+@@ -12398,6 +12407,9 @@ Check your passwords anytime in <ph name
+       <message name="IDS_SPACE_NAME" desc="The accessible name of the field that shows and edits the name of a space, a set of tabs that shares the window with other spaces.">
+         Space name
+       </message>
++      <message name="IDS_COMMAND_BAR_SWITCH_TO_SPACE" desc="The label of a button on a suggestion of the command bar, for a page that is open in another space, a set of tabs that shares the window with other spaces. The button shows that space and the open tab.">
++        Switch to <ph name="SPACE_NAME">$1<ex>Work</ex></ph>
++      </message>
+       <message name="IDS_DEFAULT_SPACE_NAME" desc="The name of a space that the user has not named yet, followed by its number among the spaces of the window, as in 'Space 4'.">
+         Space <ph name="NUMBER">$1<ex>4</ex></ph>
+       </message>
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -96,6 +96,7 @@
+ #include "chrome/browser/ui/browser_ui_prefs.h"
+ #include "chrome/browser/ui/network_profile_bubble.h"
+ #include "chrome/browser/ui/spaces/space_group.h"
++#include "chrome/browser/ui/spaces/tab_archiver.h"
+ #include "chrome/browser/ui/performance_controls/performance_controls_metrics.h"
+ #include "chrome/browser/ui/prefs/prefs_tab_helper.h"
+ #include "chrome/browser/ui/safety_hub/safety_hub_prefs.h"
+@@ -2583,6 +2584,8 @@ void RegisterProfilePrefs(user_prefs::Pr
+ 
+   tabs::RegisterProfilePrefs(registry);
+ 
++  spaces::RegisterTabArchiverPrefs(registry);
++
+   CertificateManagerPageHandler::RegisterProfilePrefs(registry);
+ 
+   actor::ui::RegisterProfilePrefs(registry);
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -1386,13 +1386,9 @@ class SessionRestoreImpl : public Browse
+       service->ConnectLocalTabGroup(
+           sync_guid, local_id,
+           tab_groups::OpeningSource::kConnectOnSessionRestore);
+-    } else {
+-      // Default save any groups that are not saved yet. This happens when
+-      // a user goes from V1 of SavedTabGroups to V2 through an update.
+-      service->SaveGroup(
+-          tab_groups::SavedTabGroupUtils::CreateSavedTabGroupFromLocalId(
+-              local_id));
+     }
++    // A group without a saved id is the copy of a group in another window of
++    // its space (space_tabs.cc), which is saved there already.
+   }
+ 
+   BrowserWindowInterface* CreateRestoredBrowser(
+--- a/chrome/browser/ui/BUILD.gn
++++ b/chrome/browser/ui/BUILD.gn
+@@ -432,6 +432,7 @@ if (!is_android) {
+     deps = [
+       "//chrome/browser/profiles:profile",
+       "//chrome/browser/ui/browser_window",
++      "//chrome/browser/ui/views/frame:browser_spaces",
+       "//chrome/browser/ui/web_applications",
+       "//components/saved_tab_groups/public",
+       "//ui/base",
+--- a/chrome/browser/ui/browser_command_controller.cc
++++ b/chrome/browser/ui/browser_command_controller.cc
+@@ -9,6 +9,7 @@
+ #include <algorithm>
+ #include <string>
+ #include <string_view>
++#include <vector>
+ 
+ #include "base/check_deref.h"
+ #include "base/command_line.h"
+@@ -1607,6 +1608,23 @@ void BrowserCommandController::HandleCom
+     case IDC_SELECT_PREVIOUS_SPACE:
+       spaces::SelectPreviousSpace(browser_);
+       break;
++    case IDC_SELECT_SPACE_1:
++    case IDC_SELECT_SPACE_2:
++    case IDC_SELECT_SPACE_3:
++    case IDC_SELECT_SPACE_4:
++    case IDC_SELECT_SPACE_5:
++    case IDC_SELECT_SPACE_6:
++    case IDC_SELECT_SPACE_7:
++    case IDC_SELECT_SPACE_8:
++    case IDC_SELECT_SPACE_9: {
++      const std::vector<BrowserWindowInterface*> window_spaces =
++          spaces::GetSpaces(browser_);
++      const size_t space_index = static_cast<size_t>(id - IDC_SELECT_SPACE_1);
++      if (space_index < window_spaces.size()) {
++        spaces::ShowSpace(window_spaces[space_index]);
++      }
++      break;
++    }
+     // Hosted App commands
+     case IDC_COPY_URL:
+       CopyURL(browser_, browser_->tab_strip_model()->GetActiveWebContents());
+@@ -2187,6 +2205,10 @@ void BrowserCommandController::InitComma
+   command_updater_->UpdateCommandEnabled(IDC_SELECT_NEXT_SPACE, normal_window);
+   command_updater_->UpdateCommandEnabled(IDC_SELECT_PREVIOUS_SPACE,
+                                          normal_window);
++  for (int command_id = IDC_SELECT_SPACE_1; command_id <= IDC_SELECT_SPACE_9;
++       ++command_id) {
++    command_updater_->UpdateCommandEnabled(command_id, normal_window);
++  }
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   command_updater_->UpdateCommandEnabled(IDC_SCHEDULED_RESTART_DIALOG, true);
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+--- a/chrome/browser/ui/browser_tab_menu_model_delegate.cc
++++ b/chrome/browser/ui/browser_tab_menu_model_delegate.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+ #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/views/frame/browser_spaces.h"
+ #include "chrome/browser/ui/web_applications/app_browser_controller.h"
+ #include "components/sessions/core/session_id.h"
+ 
+@@ -32,9 +33,11 @@ BrowserTabMenuModelDelegate::GetOtherBro
+   ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
+       [&](BrowserWindowInterface* browser) {
+         // We can only move into a tabbed view of the same profile, and not the
+-        // same window we're currently in.
++        // same window we're currently in. A window stands for the space it
++        // shows: the hidden spaces are no windows of their own.
+         if (browser->GetSessionID() != session_id_ &&
+-            browser->GetProfile() == profile_) {
++            browser->GetProfile() == profile_ &&
++            spaces::IsShownSpace(browser)) {
+           if (is_app &&
+               browser->GetType() == BrowserWindowInterface::TYPE_APP &&
+               web_app::AppBrowserController::From(browser)->app_id() ==
+--- a/components/tabs/public/tab_context_menu_command.h
++++ b/components/tabs/public/tab_context_menu_command.h
+@@ -47,6 +47,7 @@ enum TabContextMenuCommand {
+   CommandToggleTabMuted,
+   CommandReturnToPinnedUrl,
+   CommandUseCurrentUrlAsPinnedUrl,
++  CommandMoveToSpace,
+ };
+ // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/histograms.xml:TabContextMenuCommand)
+ 
+--- a/chrome/browser/ui/tabs/BUILD.gn
++++ b/chrome/browser/ui/tabs/BUILD.gn
+@@ -170,6 +170,8 @@ if (!is_android) {
+     sources = [
+       "contextual_tasks_tab_sub_menu_model.cc",
+       "glic_tab_sub_menu_model.cc",
++      "move_to_space_sub_menu_model.cc",
++      "move_to_space_sub_menu_model.h",
+       "tab_menu_model.cc",
+     ]
+ 
+@@ -189,6 +191,7 @@ if (!is_android) {
+       "//chrome/browser/ui:ui_features",
+       "//chrome/browser/ui/immersive:immersive_mode_controller",
+       "//chrome/browser/ui/send_tab_to_self",
++      "//chrome/browser/ui/views/frame:browser_spaces",
+       "//chrome/browser/ui/web_applications",
+       "//chrome/browser/user_education",
+       "//components/commerce/core:commerce_constants",
+--- a/chrome/browser/ui/tabs/tab_menu_model.cc
++++ b/chrome/browser/ui/tabs/tab_menu_model.cc
+@@ -37,6 +37,7 @@
+ #include "chrome/browser/ui/tabs/features.h"
+ #include "chrome/browser/ui/tabs/glic_tab_sub_menu_model.h"
+ #include "chrome/browser/ui/tabs/helium_pins_util.h"
++#include "chrome/browser/ui/tabs/move_to_space_sub_menu_model.h"
+ #include "chrome/browser/ui/tabs/split_tab_menu_model.h"
+ #include "chrome/browser/ui/tabs/split_tab_mute_menu_model.h"
+ #include "chrome/browser/ui/tabs/split_tab_swap_menu_model.h"
+@@ -484,7 +485,10 @@ void TabMenuModel::Build(tabs::TabHandle
+     }
+   }
+ 
+-  if (ExistingWindowSubMenuModel::ShouldShowSubmenu(tab_strip_->profile())) {
++  // Not ExistingWindowSubMenuModel::ShouldShowSubmenu(), which counts the hidden
++  // spaces of this window as windows.
++  if (!tab_menu_model_delegate_->GetOtherBrowserWindows(/*is_app=*/false)
++           .empty()) {
+     // Create submenu with existing windows
+     add_to_existing_window_submenu_ = ExistingWindowSubMenuModel::Create(
+         delegate(), tab_menu_model_delegate_, tab_strip_, context_tab);
+@@ -514,6 +518,16 @@ void TabMenuModel::Build(tabs::TabHandle
+     }
+   }
+ 
++  BrowserWindowInterface* const browser =
++      tab_strip_->delegate()->GetBrowserWindowInterface();
++  if (MoveToSpaceSubMenuModel::ShouldShowSubmenu(browser, tabs)) {
++    move_to_space_submenu_ =
++        std::make_unique<MoveToSpaceSubMenuModel>(browser, tabs);
++    AddSubMenuWithStringId(TabStripModel::CommandMoveToSpace,
++                           IDS_TAB_CXMENU_MOVE_TO_SPACE,
++                           move_to_space_submenu_.get());
++  }
++
+   AddSeparator(ui::NORMAL_SEPARATOR);
+   AddItemWithStringId(TabStripModel::CommandCopyURL,
+                       num_tabs == 1 ? IDS_TAB_CXMENU_COPY_URL
+--- a/chrome/browser/ui/tabs/tab_menu_model.h
++++ b/chrome/browser/ui/tabs/tab_menu_model.h
+@@ -36,6 +36,7 @@ class TabMenuModelDelegate;
+ //   ExistingTabGroupSubMenuModel
+ //   ExistingWindowSubMenuModel
+ //   ExistingComparisonTableSubMenuModel
++//   MoveToSpaceSubMenuModel
+ class TabMenuModel : public ui::SimpleMenuModel {
+  public:
+   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kAddANoteTabMenuItem);
+@@ -100,6 +101,7 @@ class TabMenuModel : public ui::SimpleMe
+ 
+   std::unique_ptr<ui::SimpleMenuModel> add_to_existing_group_submenu_;
+   std::unique_ptr<ui::SimpleMenuModel> add_to_existing_window_submenu_;
++  std::unique_ptr<ui::SimpleMenuModel> move_to_space_submenu_;
+   std::unique_ptr<ui::SimpleMenuModel>
+       add_to_existing_comparison_table_submenu_;
+   std::unique_ptr<ui::SimpleMenuModel> swap_with_split_submenu_;
+--- a/chrome/browser/ui/tabs/tab_strip_model.cc
++++ b/chrome/browser/ui/tabs/tab_strip_model.cc
+@@ -244,6 +244,7 @@ bool ShouldActivateWindowForContextMenuC
+     case TabStripModel::CommandToggleTabMuted:
+     case TabStripModel::CommandReturnToPinnedUrl:
+     case TabStripModel::CommandUseCurrentUrlAsPinnedUrl:
++    case TabStripModel::CommandMoveToSpace:
+       return true;
+   }
+ }
+@@ -3105,6 +3106,7 @@ bool TabStripModel::IsContextMenuCommand
+     }
+ 
+     case CommandMoveToExistingWindow:
++    case CommandMoveToSpace:
+       return true;
+ 
+     case CommandMoveTabsToNewWindow: {
+@@ -3436,6 +3438,10 @@ void TabStripModel::ExecuteContextMenuCo
+       helium_pins::UseCurrentUrlAsPinnedUrl(context_tab_ptr);
+       break;
+ 
++    case CommandMoveToSpace:
++      // Do nothing. MoveToSpaceSubMenuModel moves the tabs.
++      break;
++
+     case CommandToggleTabMuted: {
+       const bool mute = WillContextMenuMuteTabs(context_tab);
+       for (tabs::TabHandle tab : GetTabsForCommand(context_tab)) {
+--- a/chrome/browser/ui/views/session_crashed_bubble_view.cc
++++ b/chrome/browser/ui/views/session_crashed_bubble_view.cc
+@@ -106,6 +106,13 @@ void OpenUmaLink(BrowserWindowInterface*
+   RecordBubbleHistogramValue(SESSION_CRASHED_BUBBLE_HELP);
+ }
+ 
++bool HasStartupPages(BrowserWindowInterface* browser) {
++  const SessionStartupPref session_startup_pref =
++      SessionStartupPref::GetStartupPref(browser->GetProfile());
++  return session_startup_pref.ShouldOpenUrls() &&
++         !session_startup_pref.urls.empty();
++}
++
+ DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kUmaConsentCheckboxId);
+ 
+ // A helper class that listens to browser removal event.
+@@ -149,20 +156,36 @@ class SessionCrashedBubbleDelegate : pub
+ 
+   ~SessionCrashedBubbleDelegate() override;
+ 
+-  // Restore also restores `browser`, whose profile crashed too.
++  // The choice made for the first browser also applies to `browser`, whose
++  // profile crashed too.
+   void Join(BrowserWindowInterface* browser);
+ 
++  // The choice is made: a profile that crashed and shows up from now on gets
++  // its own bubble, because this one no longer acts for it.
++  void StopJoins();
++
+   void OpenStartupPages(BrowserWindowInterface* browser) {
++    StopJoins();
+     if (RejectActionIfBrowserClosing(browser)) {
+       return;
+     }
+     ignored_ = false;
+     MaybeEnableUma();
++    // The call to Close() deletes this.
++    std::vector<std::unique_ptr<BrowserRemovalObserver>> joined_browsers =
++        std::move(joined_browsers_);
+     dialog_model()->host()->Close();
+ 
+     RecordBubbleHistogramValue(SESSION_CRASHED_BUBBLE_STARTUP_PAGES);
+     // Opening tabs has side effects, so it's preferable to do it after the
+-    // bubble was closed.
++    // bubble was closed. Opening them shows the space, so `browser` goes last
++    // and stays the shown one.
++    ForEachLiveBrowser(
++        joined_browsers, [](BrowserWindowInterface* joined_browser) {
++          if (HasStartupPages(joined_browser)) {
++            SessionRestore::OpenStartupPagesAfterCrash(joined_browser);
++          }
++        });
+     SessionRestore::OpenStartupPagesAfterCrash(browser);
+   }
+ 
+@@ -173,6 +196,7 @@ class SessionCrashedBubbleDelegate : pub
+   }
+ 
+   void RestorePreviousSession(BrowserWindowInterface* browser) {
++    StopJoins();
+     if (RejectActionIfBrowserClosing(browser)) {
+       return;
+     }
+@@ -194,7 +218,8 @@ class SessionCrashedBubbleDelegate : pub
+     // Restoring tabs has side effects, so it's preferable to do it after the
+     // bubble was closed.
+     SessionRestore::RestoreSessionAfterCrash(browser);
+-    RestoreJoined(joined_browsers);
++    ForEachLiveBrowser(joined_browsers,
++                       &SessionRestore::RestoreSessionAfterCrash);
+   }
+ 
+   void MaybeEnableUma() {
+@@ -227,8 +252,9 @@ class SessionCrashedBubbleDelegate : pub
+     return true;
+   }
+ 
+-  static void RestoreJoined(
+-      const std::vector<std::unique_ptr<BrowserRemovalObserver>>& joined);
++  static void ForEachLiveBrowser(
++      const std::vector<std::unique_ptr<BrowserRemovalObserver>>& joined,
++      void (*action)(BrowserWindowInterface*));
+ 
+   bool ignored_ = true;
+   std::unique_ptr<ExitTypeService::CrashedLock> crashed_lock_;
+@@ -238,6 +264,10 @@ class SessionCrashedBubbleDelegate : pub
+ 
+ SessionCrashedBubbleDelegate::~SessionCrashedBubbleDelegate() {
+   g_instance_for_test = nullptr;
++  StopJoins();
++}
++
++void SessionCrashedBubbleDelegate::StopJoins() {
+   if (g_open_delegate == this) {
+     g_open_delegate = nullptr;
+   }
+@@ -252,15 +282,16 @@ void SessionCrashedBubbleDelegate::Join(
+ }
+ 
+ // static
+-void SessionCrashedBubbleDelegate::RestoreJoined(
+-    const std::vector<std::unique_ptr<BrowserRemovalObserver>>& joined) {
++void SessionCrashedBubbleDelegate::ForEachLiveBrowser(
++    const std::vector<std::unique_ptr<BrowserRemovalObserver>>& joined,
++    void (*action)(BrowserWindowInterface*)) {
+   for (const std::unique_ptr<BrowserRemovalObserver>& observer : joined) {
+     BrowserWindowInterface* const joined_browser = observer->browser();
+     if (!joined_browser || joined_browser->IsDeleteScheduled() ||
+         browser_shutdown::HasShutdownStarted()) {
+       continue;
+     }
+-    SessionRestore::RestoreSessionAfterCrash(joined_browser);
++    action(joined_browser);
+   }
+ }
+ 
+@@ -293,6 +324,9 @@ views::BubbleDialogDelegate* ShowBubbleI
+       .SetTitle(l10n_util::GetStringUTF16(IDS_SESSION_CRASHED_BUBBLE_TITLE))
+       .DisableCloseOnDeactivate()
+       .SetIsAlertDialog()
++      .SetCloseActionCallback(
++          base::BindOnce(&SessionCrashedBubbleDelegate::StopJoins,
++                         base::Unretained(bubble_delegate)))
+       .SetDialogDestroyingCallback(
+           base::BindOnce(&SessionCrashedBubbleDelegate::OnWindowClosing,
+                          base::Unretained(bubble_delegate)))
+@@ -311,11 +345,7 @@ views::BubbleDialogDelegate* ShowBubbleI
+             .set_is_secondary());
+   }
+ 
+-  const SessionStartupPref session_startup_pref =
+-      SessionStartupPref::GetStartupPref(browser->GetProfile());
+-
+-  if (session_startup_pref.ShouldOpenUrls() &&
+-      !session_startup_pref.urls.empty()) {
++  if (HasStartupPages(browser)) {
+     dialog_builder.AddCancelButton(
+         base::BindOnce(&SessionCrashedBubbleDelegate::OpenStartupPages,
+                        base::Unretained(bubble_delegate), browser));
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1395,34 +1395,55 @@ source_set("browser_spaces") {
+     "app_wide_prefs.h",
+     "browser_spaces.h",
+     "space_config.h",
++    "space_page_still.h",
+     "space_tabs.h",
+   ]
+   sources = [
+     "app_wide_prefs.cc",
+     "browser_spaces.cc",
+     "space_config.cc",
++    "space_page_still.cc",
+     "space_tabs.cc",
+   ]
+   deps = [
+     ":browser_view_header",
+     ":browser_widget",
++    ":contents_container_view",
++    ":contents_web_view",
+     "//chrome/browser:browser_process",
++    "//chrome/browser/lifetime",
+     "//chrome/browser/profiles:profile",
+     "//chrome/browser/profiles:profile_manager",
+     "//chrome/browser/profiles:profile_util",
+     "//chrome/browser/ui:browser_commands",
++    "//chrome/browser/ui:browser_init_state",
++    "//chrome/browser/ui:browser_tabstrip",
+     "//chrome/browser/ui:browser_window_header",
++    "//chrome/browser/ui:tab_ui_helper",
+     "//chrome/browser/ui/browser_window",
++    "//chrome/browser/ui/browser_window:create_browser_window",
++    "//chrome/browser/ui/color:color_headers",
+     "//chrome/browser/ui/tabs:tab_enums",
+     "//chrome/browser/ui/tabs:tab_strip",
+     "//chrome/browser/ui/spaces:space_group",
+     "//chrome/browser/ui/spaces:space_store",
+     "//chrome/browser/ui/spaces:space_theme",
++    "//chrome/browser/ui/views/tabs/vertical",
+     "//chrome/browser/ui/window_metadata",
+     "//chrome/common",
+     "//components/prefs",
++    "//components/viz/common",
+     "//content/public/browser",
++    "//skia",
+     "//ui/base",
++    "//ui/base/metadata",
++    "//ui/color",
++    "//ui/compositor",
++    "//ui/events",
++    "//ui/gfx",
++    "//ui/gfx/geometry",
++    "//ui/views",
++    "//ui/views/controls/webview",
+   ]
+ }
+ 
+--- a/chrome/browser/ui/views/frame/command_bar_view.cc
++++ b/chrome/browser/ui/views/frame/command_bar_view.cc
+@@ -22,7 +22,9 @@
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+ #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
++#include "chrome/grit/generated_resources.h"
+ #include "content/public/browser/web_contents.h"
++#include "ui/base/l10n/l10n_util.h"
+ #include "ui/base/metadata/metadata_impl_macros.h"
+ #include "ui/color/color_id.h"
+ #include "ui/compositor/layer.h"
+@@ -31,8 +33,10 @@
+ #include "ui/events/keycodes/keyboard_codes.h"
+ #include "ui/gfx/geometry/rounded_corners_f.h"
+ #include "ui/views/bubble/bubble_border.h"
++#include "ui/views/focus/focus_manager.h"
+ #include "ui/views/layout/box_layout.h"
+ #include "ui/views/view_class_properties.h"
++#include "ui/views/widget/widget.h"
+ #include "url/gurl.h"
+ 
+ namespace {
+@@ -70,13 +74,28 @@ std::u16string SwitchLabelForUrl(const G
+     TabStripModel* const tabs = space->GetTabStripModel();
+     for (int index = 0; index < tabs->count(); ++index) {
+       if (tabs->GetWebContentsAt(index)->GetLastCommittedURL() == url) {
+-        return u"Switch to " + spaces::GetSpaceName(space);
++        return l10n_util::GetStringFUTF16(IDS_COMMAND_BAR_SWITCH_TO_SPACE,
++                                          spaces::GetSpaceName(space));
+       }
+     }
+   }
+   return std::u16string();
+ }
+ 
++// The open bar whose field takes input. Several windows can hold an open bar,
++// but only the one in the active window takes input. Only compared, never
++// dereferenced.
++const CommandBarView* g_input_bar = nullptr;
++
++void SetTakesInput(const CommandBarView* bar, bool takes_input) {
++  if (takes_input) {
++    g_input_bar = bar;
++  } else if (g_input_bar == bar) {
++    g_input_bar = nullptr;
++  }
++  spaces::SetCommandBarOpen(g_input_bar != nullptr);
++}
++
+ }  // namespace
+ 
+ // Closes the bar on Escape, before the omnibox takes the key.
+@@ -206,7 +225,7 @@ void CommandBarView::Show(bool for_new_t
+     field->SetSelectionBackgroundColorId(kColorOmniboxResultsBackgroundSelected);
+     field->SetSelectionTextColorId(kColorOmniboxText);
+     AddChildView(std::move(owned));
+-    spaces::SetCommandBarOpen(true);
++    SetTakesInput(this, true);
+     field->InstallPlaceholderText();
+ 
+     SetVisible(true);
+@@ -233,10 +252,11 @@ void CommandBarView::Close() {
+   if (!IsOpen() || !location_bar_) {
+     return;
+   }
++  widget_observation_.Reset();
+   spaces::SetOpensMatchesInNewTab(browser_view_->browser(), false);
+   SetVisible(false);
+   views::View* const home = home_.view();
+-  spaces::SetCommandBarOpen(false);
++  SetTakesInput(this, false);
+   std::unique_ptr<LocationBarView> owned =
+       RemoveChildViewT(location_bar_.get());
+   owned->SetPreferredSize(std::nullopt);
+@@ -280,14 +300,39 @@ void CommandBarView::Close() {
+ void CommandBarView::CloseSoon() {
+   // The focus is still moving: the views change once it is done.
+   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-      FROM_HERE, base::BindOnce(
+-                     [](base::WeakPtr<CommandBarView> bar) {
+-                       if (bar && bar->location_bar_ &&
+-                           !bar->location_bar_->omnibox_view()->HasFocus()) {
+-                         bar->Close();
+-                       }
+-                     },
+-                     weak_factory_.GetWeakPtr()));
++      FROM_HERE, base::BindOnce(&CommandBarView::CloseIfFocusLeft,
++                                weak_factory_.GetWeakPtr()));
++}
++
++void CommandBarView::CloseIfFocusLeft() {
++  if (!IsOpen() || !location_bar_ ||
++      location_bar_->omnibox_view()->HasFocus()) {
++    return;
++  }
++  widget_observation_.Reset();
++  if (IsWaitingForActivation()) {
++    // The omnibox of another window can take input meanwhile.
++    SetTakesInput(this, false);
++    widget_observation_.Observe(GetWidget());
++    return;
++  }
++  Close();
++}
++
++bool CommandBarView::IsWaitingForActivation() {
++  if (!GetWidget() || GetWidget()->IsActive()) {
++    return false;
++  }
++  OmniboxViewViews* const omnibox = location_bar_->omnibox_view();
++  // The focus went to another view, such as the page that a pick opened.
++  if (GetFocusManager()->GetStoredFocusView() != omnibox) {
++    return false;
++  }
++  // A pick reverts the field: a bar for a new tab whose pick opened another
++  // window is done.
++  return !for_new_tab_ || location_bar_->GetOmniboxController()
++                              ->edit_model()
++                              ->user_input_in_progress();
+ }
+ 
+ void CommandBarView::PlaceOverContents() {
+@@ -301,11 +346,11 @@ void CommandBarView::PlaceOverContents()
+   const gfx::Rect page = views::View::ConvertRectToTarget(
+       contents->parent(), browser_view_, contents->bounds());
+ 
++  // A page narrower than the least width of the bar narrows the bar.
++  const int room = std::max(0, page.width() - 2 * kPageMargin);
+   const int width = std::clamp(static_cast<int>(window.width() * kWidthShare),
+-                               std::min(kMinimumWidth, page.width()),
+-                               std::max(kMinimumWidth, std::min(
+-                                   kMaximumWidth,
+-                                   page.width() - 2 * kPageMargin)));
++                               std::min(kMinimumWidth, room),
++                               std::min(kMaximumWidth, room));
+   const gfx::Insets border_insets = GetBorder() ? GetBorder()->GetInsets()
+                                                 : gfx::Insets();
+   const int height = kFieldHeight + 2 * kPadding;
+@@ -360,8 +405,16 @@ void CommandBarView::OnViewFocused(views
+   // new tab page does, opens the bar only when the address is not on screen,
+   // so what is typed shows somewhere. The focus is still moving: the views
+   // change once it is done.
+-  if (IsOpen() || !location_bar_ ||
+-      observed_view != location_bar_->omnibox_view()) {
++  if (!location_bar_ || observed_view != location_bar_->omnibox_view()) {
++    return;
++  }
++  if (IsOpen()) {
++    // The window is active again: this bar takes the input, not one that
++    // opened in another window meanwhile.
++    widget_observation_.Reset();
++    SetTakesInput(this, true);
++    spaces::SetOpensMatchesInNewTab(browser_view_->browser(), for_new_tab_);
++    location_bar_->omnibox_view()->InstallPlaceholderText();
+     return;
+   }
+   if (!location_bar_->omnibox_view()->is_user_initiated_focus() &&
+@@ -397,5 +450,18 @@ void CommandBarView::OnViewIsDeleting(vi
+   }
+ }
+ 
++void CommandBarView::OnWidgetActivationChanged(views::Widget* widget,
++                                               bool active) {
++  if (active) {
++    // The focus comes back to the field now, unless it moved to another view
++    // while the window was inactive. Then no blur would close the bar.
++    CloseSoon();
++  }
++}
++
++void CommandBarView::OnWidgetDestroying(views::Widget* widget) {
++  widget_observation_.Reset();
++}
++
+ BEGIN_METADATA(CommandBarView)
+ END_METADATA
+--- a/chrome/browser/ui/views/frame/command_bar_view.h
++++ b/chrome/browser/ui/views/frame/command_bar_view.h
+@@ -11,6 +11,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/scoped_multi_source_observation.h"
++#include "base/scoped_observation.h"
+ #include "ui/base/metadata/metadata_header_macros.h"
+ #include "ui/gfx/font_list.h"
+ #include "ui/gfx/geometry/insets.h"
+@@ -18,6 +19,7 @@
+ #include "ui/views/view.h"
+ #include "ui/views/view_observer.h"
+ #include "ui/views/view_tracker.h"
++#include "ui/views/widget/widget_observer.h"
+ 
+ class BrowserView;
+ class LocationBarView;
+@@ -26,11 +28,17 @@ namespace ui {
+ class EventHandler;
+ }
+ 
++namespace views {
++class Widget;
++}
++
+ // The command bar: while the user enters an address or a search, the
+ // location bar floats over the page, in the middle of the window, and its
+ // suggestions open below it. At rest the location bar stays small in the
+ // sidebar. Only a window that shows the vertical tab strip has the bar.
+-class CommandBarView : public views::View, public views::ViewObserver {
++class CommandBarView : public views::View,
++                       public views::ViewObserver,
++                       public views::WidgetObserver {
+   METADATA_HEADER(CommandBarView, views::View)
+ 
+  public:
+@@ -58,7 +66,12 @@ class CommandBarView : public views::Vie
+ 
+   void Show(bool for_new_tab);
+   void PlaceOverContents();
++  // Closes the bar if its field does not have the focus once the focus has
++  // moved. The bar stays open while the window is inactive.
+   void CloseSoon();
++  void CloseIfFocusLeft();
++  // Whether the field gets the focus back when the window is active again.
++  bool IsWaitingForActivation();
+ 
+   // views::View:
+   void OnThemeChanged() override;
+@@ -69,6 +82,10 @@ class CommandBarView : public views::Vie
+   void OnViewBoundsChanged(views::View* observed_view) override;
+   void OnViewIsDeleting(views::View* observed_view) override;
+ 
++  // views::WidgetObserver:
++  void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
++  void OnWidgetDestroying(views::Widget* widget) override;
++
+   raw_ptr<BrowserView> browser_view_;
+   raw_ptr<LocationBarView> location_bar_ = nullptr;
+ 
+@@ -87,6 +104,9 @@ class CommandBarView : public views::Vie
+   // its focus.
+   base::ScopedMultiSourceObservation<views::View, views::ViewObserver>
+       observations_{this};
++  // The window, while the open bar waits for it to be active again.
++  base::ScopedObservation<views::Widget, views::WidgetObserver>
++      widget_observation_{this};
+   base::WeakPtrFactory<CommandBarView> weak_factory_{this};
+ };
+ 
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -83,6 +83,7 @@ source_set("impl") {
+     "//chrome/browser/ui/actions:actions_headers",
+     "//chrome/browser/ui/browser_window",
+     "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/spaces:tab_archiver",
+     "//chrome/browser/ui/tab_contents",
+     "//chrome/browser/ui/tabs",
+     "//chrome/browser/ui/tabs:tab_group",
+@@ -104,6 +105,8 @@ source_set("impl") {
+     "//chrome/browser/ui/window_metadata",
+     "//components/contextual_tasks/public:feature_list",
+     "//components/performance_manager",
++    "//components/prefs",
++    "//components/strings:components_strings",
+     "//components/tab_groups",
+     "//components/tabs:impl",
+     "//components/vector_icons",
+@@ -123,6 +126,7 @@ source_set("impl") {
+     "//ui/events",
+     "//ui/gfx",
+     "//ui/gfx/geometry",
++    "//ui/strings:ui_strings",
+     "//ui/views",
+   ]
+ 
+--- a/chrome/browser/ui/views/frame/browser_view.cc
++++ b/chrome/browser/ui/views/frame/browser_view.cc
+@@ -4462,6 +4462,24 @@ void BrowserView::OnTabStripModelChanged
+     }
+   }
+ 
++  // A window that shares its space can take the page of the pane that is not
++  // active. Only a new page of the active tab reaches the views on its own.
++  if (change.type() == TabStripModelChange::kReplaced && IsInSplitView() &&
++      !selection.active_tab_changed()) {
++    tabs::TabInterface* const active_tab = tab_strip_model->GetActiveTab();
++    if (active_tab && active_tab->IsSplit()) {
++      const std::vector<tabs::TabInterface*> split_tabs =
++          tab_strip_model->GetSplitData(active_tab->GetSplit().value())
++              ->ListTabs();
++      for (size_t i = 0; i < split_tabs.size(); ++i) {
++        if (split_tabs[i]->GetContents() == change.GetReplace()->new_contents) {
++          multi_contents_view_->SetWebContentsAtIndex(
++              split_tabs[i]->GetContents(), static_cast<int>(i));
++        }
++      }
++    }
++  }
++
+   if (change.type() != TabStripModelChange::kInserted) {
+     return;
+   }
+--- a/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.cc
++++ b/chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.cc
+@@ -435,6 +435,11 @@ void DeletionDialogController::OnTabStri
+     TabStripModel* tab_strip_model,
+     const TabStripModelChange& change,
+     const TabStripSelectionChange& selection) {
++  // A space moves its live pages to the window that becomes active, and showing
++  // the dialog activates its window. The tabs and their indices stay the same.
++  if (change.type() == TabStripModelChange::kReplaced) {
++    return;
++  }
+   if (widget_) {
+     widget_->Close();
+   }
