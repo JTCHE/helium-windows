@@ -32,3 +32,4 @@ helium/core/dev-dchecks-not-fatal.patch
 helium/ui/spaces/command-bar-round-4.patch
 helium/ui/spaces/swarm-wave-1.patch
 helium/ui/spaces/swarm-waves-2-3.patch
+helium/ui/spaces/dia-picker.patch

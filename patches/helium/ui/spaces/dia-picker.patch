@@ -1,0 +1,221 @@
+--- a/chrome/app/generated_resources.grd
++++ b/chrome/app/generated_resources.grd
+@@ -12398,6 +12398,12 @@ Check your passwords anytime in <ph name
+       <message name="IDS_SPACE_COLOR_DEFAULT" desc="The label of a button that makes a space gray instead of colored.">
+         Neutral
+       </message>
++      <message name="IDS_SPACE_COLOR_LEVEL" desc="The accessible name of a knob that sets how strong the color of a space shows.">
++        Color level
++      </message>
++      <message name="IDS_SPACE_COLOR_LEVEL_VALUE" desc="The accessible value of a knob that sets how strong the color of a space shows.">
++        Level <ph name="LEVEL">$1<ex>6</ex></ph> of <ph name="MAXIMUM_LEVEL">$2<ex>11</ex></ph>
++      </message>
+       <message name="IDS_SPACE_PROFILE" desc="The label of a context menu item that opens a list of profiles, to pick the profile of a space, a set of tabs that shares the window with other spaces.">
+         Profile
+       </message>
+--- a/chrome/browser/ui/views/frame/BUILD.gn
++++ b/chrome/browser/ui/views/frame/BUILD.gn
+@@ -1251,12 +1251,15 @@ source_set("themed_background_impl") {
+   deps = [
+     ":top_container_view",
+     "//base",
++    "//cc/paint",
+     "//chrome/app/theme:theme_resources",
+     "//chrome/browser/themes",
+     "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/spaces:space_theme",
+     "//chrome/browser/ui/views/frame:browser_view_header",
+     "//chrome/browser/ui/views/helium:native_frame_materials",
+     "//chrome/browser/ui/views/tabs:tab_strip",
++    "//skia",
+     "//ui/base",
+     "//ui/color",
+     "//ui/gfx",
+@@ -3179,6 +3182,7 @@ source_set("browser_frame_view_impl") {
+     "//chrome/browser/themes",
+     "//chrome/browser/ui:browser_element_identifiers",
+     "//chrome/browser/ui/color:color_headers",
++    "//chrome/browser/ui/spaces:space_theme",
+     "//chrome/browser/ui/tabs",
+     "//chrome/browser/ui/web_applications",
+     "//skia",
+--- a/chrome/browser/ui/views/frame/browser_frame_view.cc
++++ b/chrome/browser/ui/views/frame/browser_frame_view.cc
+@@ -15,6 +15,7 @@
+ #include "chrome/browser/ui/browser_element_identifiers.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
+ #include "chrome/browser/ui/layout_constants.h"
++#include "chrome/browser/ui/spaces/space_theme.h"
+ #include "chrome/browser/ui/tabs/tab_style.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/browser_widget.h"
+@@ -262,9 +263,16 @@ SkColor BrowserFrameView::GetCaptionColo
+ 
+ SkColor BrowserFrameView::GetFrameColor(
+     BrowserFrameActiveState active_state) const {
+-  return GetColorProvider()->GetColor(ShouldPaintAsActiveForState(active_state)
+-                                          ? ui::kColorFrameActive
+-                                          : ui::kColorFrameInactive);
++  const SkColor color =
++      GetColorProvider()->GetColor(ShouldPaintAsActiveForState(active_state)
++                                       ? ui::kColorFrameActive
++                                       : ui::kColorFrameInactive);
++  // The frame touches the top of the wash of the space.
++  const SpaceTheme* const theme =
++      SpaceTheme::From(GetBrowserView()->browser());
++  const std::optional<SpaceWash> wash =
++      theme ? theme->GetWash(color) : std::nullopt;
++  return wash ? wash->top : color;
+ }
+ 
+ std::optional<int> BrowserFrameView::GetCustomBackgroundId(
+--- a/chrome/browser/ui/views/frame/themed_background.cc
++++ b/chrome/browser/ui/views/frame/themed_background.cc
+@@ -6,8 +6,11 @@
+ 
+ #include <optional>
+ 
++#include "cc/paint/paint_flags.h"
++#include "cc/paint/paint_shader.h"
+ #include "chrome/browser/themes/theme_properties.h"
+ #include "chrome/browser/ui/color/chrome_color_id.h"
++#include "chrome/browser/ui/spaces/space_theme.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
+ #include "chrome/browser/ui/views/frame/top_container_view.h"
+ #include "chrome/browser/ui/views/helium/native_frame_materials.h"
+@@ -46,6 +49,43 @@ std::pair<int, ui::ColorId> GetThemeChoi
+   }
+ }
+ 
++// The wash that the color of the space of `browser_view` lays over
++// `background_color`, if the space has a color.
++std::optional<SpaceWash> GetSpaceWashOver(SkColor background_color,
++                                          const BrowserView* browser_view) {
++  const SpaceTheme* const theme = SpaceTheme::From(browser_view->browser());
++  return theme ? theme->GetWash(background_color) : std::nullopt;
++}
++
++// Paints the part of `wash` behind `view`. The wash runs down the whole browser
++// view, so that the views next to each other make one gradient.
++void PaintSpaceWash(gfx::Canvas* canvas,
++                    const views::View* view,
++                    const BrowserView* browser_view,
++                    const SpaceWash& wash) {
++  float top = 0;
++  float bottom = view->height();
++  // A bubble is no part of the browser view, and gets a gradient of its own.
++  if (view->GetWidget() == browser_view->GetWidget()) {
++    gfx::Point origin;
++    views::View::ConvertPointToTarget(browser_view, view, &origin);
++    top = origin.y();
++    bottom = top + browser_view->height();
++  }
++  const SkPoint ends[] = {{0, top}, {0, bottom}};
++  const SkColor4f colors[] = {SkColor4f::FromColor(wash.top),
++                              SkColor4f::FromColor(wash.bottom)};
++  cc::PaintFlags flags;
++  flags.setDither(true);
++  flags.setShader(cc::PaintShader::MakeLinearGradient(
++      ends, colors, /*pos=*/nullptr, std::size(colors), SkTileMode::kClamp));
++  // Fills the clip, as a plain color does.
++  gfx::Rect clip_bounds;
++  if (canvas->GetClipBounds(&clip_bounds)) {
++    canvas->DrawRect(clip_bounds, flags);
++  }
++}
++
+ }  // namespace
+ 
+ ThemedBackground::ThemedBackground(BrowserView* browser_view,
+@@ -115,8 +155,14 @@ void ThemedBackground::PaintBackground(g
+   bool painted =
+       PaintThemeCustomImage(canvas, view, browser_view, theme_choice);
+   if (!painted) {
+-    canvas->DrawColor(view->GetColorProvider()->GetColor(
+-        GetThemeChoiceInfo(theme_choice, view).second));
++    const SkColor color = view->GetColorProvider()->GetColor(
++        GetThemeChoiceInfo(theme_choice, view).second);
++    if (const std::optional<SpaceWash> wash =
++            GetSpaceWashOver(color, browser_view)) {
++      PaintSpaceWash(canvas, view, browser_view, *wash);
++    } else {
++      canvas->DrawColor(color);
++    }
+   }
+ }
+ 
+@@ -132,9 +178,14 @@ std::optional<SkColor> ThemedBackground:
+ 
+   const bool will_be_painted =
+       WillPaintCustomImage(view, theme_choice_info.first);
+-  if (!will_be_painted) {
+-    return view->GetColorProvider()->GetColor(theme_choice_info.second);
++  if (will_be_painted) {
++    return std::nullopt;
+   }
+-
+-  return std::nullopt;
++  const SkColor color =
++      view->GetColorProvider()->GetColor(theme_choice_info.second);
++  // The wash of a space is a gradient, not one color.
++  if (GetSpaceWashOver(color, browser_view)) {
++    return std::nullopt;
++  }
++  return color;
+ }
+--- a/chrome/browser/ui/views/tabs/vertical/BUILD.gn
++++ b/chrome/browser/ui/views/tabs/vertical/BUILD.gn
+@@ -7,14 +7,21 @@ import("//chrome/common/features.gni")
+ 
+ source_set("vertical") {
+   sources = [
+-    "space_color_grid.h",
+     "space_emoji.h",
+     "space_header_view.h",
+     "space_icon_bubble.h",
+     "space_icons.h",
++    "space_knob.h",
++    "space_knob_painter.h",
++    "space_level_display.h",
+     "space_menu.h",
++    "space_shadow.h",
++    "space_swatch.h",
++    "space_swatch_row.h",
+     "space_switcher.h",
+     "space_theme_bubble.h",
++    "space_theme_dial.h",
++    "space_transition.h",
+     "top_container_button.h",
+     "vertical_new_tab_button.h",
+     "vertical_tab_strip_bottom_container.h",
+@@ -49,14 +56,21 @@ source_set("vertical") {
+ 
+ source_set("impl") {
+   sources = [
+-    "space_color_grid.cc",
+     "space_emoji_data.cc",
+     "space_header_view.cc",
+     "space_icon_bubble.cc",
+     "space_icons.cc",
++    "space_knob.cc",
++    "space_knob_painter.cc",
++    "space_level_display.cc",
+     "space_menu.cc",
++    "space_shadow.cc",
++    "space_swatch.cc",
++    "space_swatch_row.cc",
+     "space_switcher.cc",
+     "space_theme_bubble.cc",
++    "space_theme_dial.cc",
++    "space_transition.cc",
+     "top_container_button.cc",
+     "vertical_new_tab_button.cc",
+     "vertical_tab_strip_bottom_container.cc",
+@@ -180,6 +194,7 @@ source_set("unit_tests") {
+     "//base/test:test_support",
+     "//chrome/browser/ui:ui_features",
+     "//chrome/browser/ui/animation",
++    "//chrome/browser/ui/spaces_tests:space_color_unittests",
+     "//chrome/browser/ui/tabs/organizer",
+     "//chrome/browser/ui/views/animations",
+     "//chrome/browser/ui/views/tabs/common",
